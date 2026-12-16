@@ -26,33 +26,41 @@ if which == "woz":
 else:
     tb = TestBed("ted")
     grid = {1: [x * 2.5 for x in range(-4, 9)], 8: [x * 2.5 for x in range(-6, 1)]}
-    # more channel draws where the error rate is low: about 8,000 errors of the
-    # per-sentence ML receiver per point over flat fading (smooth ratio curves)
-    # and about 3,000 over eight taps; earlier draws are a prefix of these
-    NDRAW = {(1, -2.5): 3, (1, 0.0): 4, (1, 2.5): 7, (1, 5.0): 11, (1, 7.5): 19, (1, 10.0): 32,
+    # more channel draws where the error rate is low: at least about 8,000 errors
+    # of the per-sentence ML receiver per point over flat fading (about 32,000
+    # from -2.5 to 10 dB, where the ratio curves separate) and about 3,000 over
+    # eight taps; earlier draws are a prefix of these
+    NDRAW = {(1, -2.5): 12, (1, 0.0): 16, (1, 2.5): 28, (1, 5.0): 44, (1, 7.5): 76, (1, 10.0): 128,
              (1, 12.5): 57, (1, 15.0): 99, (1, 17.5): 183, (1, 20.0): 330,
              (8, -5.0): 5, (8, -2.5): 10, (8, 0.0): 120}
     draws = [11, 12]
     mask = tb.pos >= CFG["Wmax"]
     evs = {s: SentenceEval(tb, s) for s in SEEDS}
     out = os.path.join(DATA, "e3_ted_snr.csv")
-# optional split of the TED points over two GPUs: part a = flat fading at 20 dB and
-# every eight-tap point, part b = the other flat-fading points; "merge" joins them
+# optional split of the TED points over GPUs: part a = flat fading at 20 dB and
+# every eight-tap point, part c = flat fading from -2.5 to 7.5 dB, part d = flat
+# fading at 10 dB, part b = the other flat-fading points; "merge" joins them and
+# keeps from each part file only the points that belong to that part
+PARTS = {"a": lambda L, s: (L == 1 and s == 20.0) or L == 8,
+         "c": lambda L, s: L == 1 and -2.5 <= s <= 7.5,
+         "d": lambda L, s: L == 1 and s == 10.0}
+PARTS["b"] = lambda L, s: not any(f(L, s) for k, f in PARTS.items() if k != "b")
 part = sys.argv[2] if len(sys.argv) > 2 else None
 if part == "merge":
     import glob
     parts = sorted(glob.glob(out.replace(".csv", "_part*.csv")))
     hdr, body = None, []
     for fn in parts:
+        k = fn[-5]
         with open(fn) as f:
-            rd = list(csv.reader(f)); hdr = rd[0]; body += rd[1:]
+            rd = list(csv.reader(f)); hdr = rd[0]
+            body += [r for r in rd[1:] if PARTS[k](int(r[2]), float(r[3]))]
     body.sort(key=lambda r: (int(r[2]), float(r[3]), r[0], int(r[1]), r[4]))
     with open(out, "w", newline="") as f:
         w = csv.writer(f); w.writerow(hdr); w.writerows(body)
     print("merged", len(parts), "parts into", out); sys.exit(0)
 if part is not None:
-    inA = lambda L, snr: (L == 1 and snr == 20.0) or L == 8
-    grid = {L: [x for x in snrs if inA(L, x) == (part == "a")] for L, snrs in grid.items()}
+    grid = {L: [x for x in snrs if PARTS[part](L, x)] for L, snrs in grid.items()}
     out = out.replace(".csv", f"_part{part}.csv")
 rows = []
 for L, snrs in grid.items():

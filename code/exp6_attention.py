@@ -21,7 +21,7 @@ for corpus, snr in [("woz", 0.0), ("ted", 10.0)]:
     W = ev.W
     nets = {"RCA": ev.NET["RCA"], "MemF": ev.NET["MemF"]}
     acc = {}
-    for dr in range(41, 57):                    # 16 draws (smooth bins)
+    for dr in range(41, 297):                   # 256 draws (smooth sparse low-SNR bins)
         r, a, v = tb.channel(1, snr, seed=dr)
         # realized per-sentence SNR in dB: |H_hat|^2 * SNR (flat fading, one gain per slot)
         g_db = 10 * torch.log10((a[:, 0] / tb.basis.beta) ** 2 + 1e-12) + snr
@@ -40,8 +40,9 @@ for corpus, snr in [("woz", 0.0), ("ted", 10.0)]:
             gg = gw[:, 1:]
             for b0 in bins:
                 sel = vmask & (gg >= b0) & (gg < b0 + 2.5)
-                if sel.any():
-                    acc.setdefault((name, b0), []).append(rel_w[sel])
+                if sel.any():                    # running sum and count per bin
+                    sm, ct = acc.get((name, b0), (0.0, 0))
+                    acc[(name, b0)] = (sm + rel_w[sel].double().sum().item(), ct + int(sel.sum()))
             if corpus == "woz":
                 lab = ev.lab
                 prev = torch.cat([lab[:1], lab[:-1]])
@@ -49,9 +50,8 @@ for corpus, snr in [("woz", 0.0), ("ted", 10.0)]:
                 sw_ = has & (lab != prev); st_ = has & (lab == prev)
                 for tag, sel in [("switch", sw_), ("same", st_)]:
                     srows.append([name, dr, tag, att[sel, 1].mean().item(), (past_w[sel, 0] / past_w[sel].sum(1)).mean().item(), int(sel.sum())])
-    for (name, b0), lst in sorted(acc.items()):
-        x = torch.cat(lst)
-        rows.append([corpus, name, b0 + 1.25, x.mean().item(), x.numel()])
+    for (name, b0), (sm, ct) in sorted(acc.items()):
+        rows.append([corpus, name, b0 + 1.25, sm / ct, ct])
     print(corpus, "done", flush=True)
 with open(os.path.join(DATA, "e6_attn_rel.csv"), "w", newline="") as fo:
     w = csv.writer(fo); w.writerow(["corpus", "scheme", "snr_bin_db", "rel_weight", "count"]); w.writerows(rows)

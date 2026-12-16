@@ -53,7 +53,7 @@ token) were tested and are not used in the paper.
 | Fig. 2 pairwise error probability | `exp1_theory.py` | `e1_pep.csv`, `e1_const.csv`, `e1_const_int.csv` |
 | Fig. 3 high-SNR context gain | `exp1b_gain.py` | `e1_gain.csv` |
 | Figs. 4 and 5 intent error vs SNR (MultiWOZ, L = 1 and 8) | `exp2_snr.py woz` | `e2_woz_snr.csv` |
-| Figs. 6 and 7 error ratio vs SNR (TED, L = 1 and 8) | `exp2_snr.py ted a`, `ted b`, `ted merge` | `e3_ted_snr.csv` |
+| Figs. 6 and 7 error ratio vs SNR (TED, L = 1 and 8) | `exp2_snr.py ted` (or parts `a` to `d`, then `merge`) | `e3_ted_snr.csv` |
 | Fig. 8 normalized Doppler | `exp4_doppler.py` | `e4_doppler.csv` |
 | Figs. 9 and 10 context window | `exp5_window.py` | `e5_window.csv` |
 | Fig. 11 attention vs past-sentence SNR | `exp6_attention.py` | `e6_attn_rel.csv` |
@@ -72,7 +72,12 @@ without any simulation. An error rate at an operating point is the sum of the
   seed + 1000 and the validation draws seed 777; the checkpoint with the lowest
   validation loss is kept.
 - Evaluation: the channel-draw seeds are fixed inside each experiment script, and
-  every scheme sees the same draws at every operating point.
+  every scheme sees the same draws at every operating point. The number of draws grows
+  where errors are rare, so that the curves are smooth: on TED, at least about 8,000
+  per-sentence ML errors per flat-fading point (about 32,000 from -2.5 to 10 dB) and
+  about 3,000 per eight-tap point (table `NDRAW` in `exp2_snr.py`), 40 MultiWOZ draws
+  per Doppler value, and 256 draws for the attention statistics. `exp2_snr.py ted`
+  can be split over GPUs with the parts `a` to `d` and joined with `merge`.
 - Channel: each sentence embedding is projected onto its principal basis and mapped to
   N = 192 complex symbols on K = 64 OFDM subcarriers over three OFDM symbols, with unit
   average symbol energy. The channel has L = 1 or 8 Rayleigh taps with power delay
