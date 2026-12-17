@@ -8,8 +8,8 @@ import os, math, numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.environ.get("CTX_CACHE", os.path.join(ROOT, "cache"))
-DATA = os.path.join(ROOT, "data")
-CKPT = os.path.join(ROOT, "ckpt")
+DATA = os.environ.get("CTX_DATA", os.path.join(ROOT, "data"))
+CKPT = os.environ.get("CTX_CKPT", os.path.join(ROOT, "ckpt"))
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 ENCODER = "sentence-transformers/all-MiniLM-L6-v2"
 TED_STREAM_LEN = 32          # TED test/train streams: consecutive blocks of 32 sentences

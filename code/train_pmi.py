@@ -15,6 +15,9 @@ variants:
   zf     memory fusion of equalized past features without channel quality
   kbn    kb without the reliability vector (ablation)
   kbx    combined token: kb soft decision, reliability and LMMSE estimate
+  dfo    decision feedback trained on its own hard decisions over the pool
+  kbr    open world: Gaussian-mixture soft decisions over random training
+         sentences, the observation's own text excluded (as MultiWOZ kbr)
 Channel draws per sample as in train_intent.py. The window length is drawn
 uniformly in 1..W. The checkpoint with the lowest loss on fixed validation
 draws is kept.
@@ -22,7 +25,7 @@ draws is kept.
 import os, sys, time, json, copy, numpy as np, torch, torch.nn.functional as F
 sys.path.insert(0, os.path.dirname(__file__))
 from common import *
-from pmi_net import CtxPrior, obs_features, past_tokens, REL_HI
+from pmi_net import CtxPrior, obs_features, past_tokens, kb_residual_var, REL_HI
 
 variant, W, steps, seed = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 tag = sys.argv[5] if len(sys.argv) > 5 else f"ted_pmi_{variant}_s{seed}"
@@ -49,6 +52,15 @@ TOK = {"kbn": "kb"}.get(variant, variant)        # kbn: proposed tokens without 
 AUX = 1 if TOK == "kbx" else 0                   # combined token: LMMSE estimate beside the reliability
 net = CtxPrior(use_rel=(variant not in NOREL), Wmax=W, aux=AUX).to(dev)
 P_KB = 28800                                     # knowledge-base size, as the test pool
+# kbr (open world): the past tokens are Gaussian-mixture soft decisions over P_KB random training
+# sentences. In training the observation's own text is excluded from the pool; in validation the
+# pool holds training sentences whose text does not occur in the validation split.
+if TOK == "kbr":
+    _g = torch.Generator(device=dev); _g.manual_seed(4242)
+    RES_VAR = kb_residual_var(tr["us"][torch.randperm(tr["U"], generator=_g, device=dev)[:P_KB]])
+    _vt = set(np.unique(load_split("ted", "val")[2].astype(str)).tolist())
+    _tt = np.unique(load_split("ted", "train")[2].astype(str))
+    OW_VAL = torch.tensor(np.nonzero([t not in _vt for t in _tt])[0], device=dev)
 opt = torch.optim.AdamW(net.parameters(), lr=3e-4, weight_decay=1e-4)
 sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=3e-4, total_steps=steps, pct_start=0.05)
 M, NEG = 512, 3584
@@ -73,7 +85,15 @@ def batch(D, gen):
             rr.append(r); aa.append(a); vv.append(v)
         r, a, v = torch.cat(rr), torch.cat(aa), torch.cat(vv)
         v = v.expand(r.shape)
-        if TOK in ("kb", "kbg", "kbx"):
+        if TOK == "kbr":
+            if D is tr:
+                pool = torch.randperm(tr["U"], generator=gen, device=dev)[:P_KB]
+                shat, rel = past_tokens("kbr", r, a, v, lam, tr["us"][pool], D["tid"][w.clamp_min(0)], pool,
+                                        res_var=RES_VAR)
+            else:
+                pool = OW_VAL[torch.randperm(len(OW_VAL), generator=gen, device=dev)[:P_KB]]
+                shat, rel = past_tokens("kbr", r, a, v, lam, tr["us"][pool], res_var=RES_VAR)
+        elif TOK in ("kb", "kbg", "kbx", "dfo"):
             need = torch.unique(D["tid"][w.clamp_min(0)].reshape(-1))
             if D["U"] <= P_KB:
                 pool = torch.arange(D["U"], device=dev)
@@ -96,7 +116,8 @@ def loss_of(D, b):
     return F.cross_entropy(logits.masked_fill(same, -1e4), torch.arange(M, device=dev))
 
 gv = torch.Generator(device=dev); gv.manual_seed(777)
-val_batches = [batch(va, gv) for _ in range(16)]
+VAL_N = int(os.environ.get("VAL_N", 16))
+val_batches = [batch(va, gv) for _ in range(VAL_N)]
 gen = torch.Generator(device=dev); gen.manual_seed(seed + 1000)
 t0 = time.time(); log = []; best = (1e9, None, -1)
 for it in range(steps):

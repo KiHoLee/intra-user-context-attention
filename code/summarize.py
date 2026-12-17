@@ -12,8 +12,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
-SPEC = {"woz": ("e2_woz_snr.csv", "PS", {1: [0.3, 0.2, 0.12], 8: [0.3, 0.2, 0.12]}),
-        "ted": ("e3_ted_snr.csv", "ML", {1: [0.1, 0.01], 8: [0.1, 0.01]})}
+SPEC = {"woz": ("e2_woz_snr.csv", "PS", {1: [0.4, 0.3, 0.2], 8: [0.4, 0.3, 0.2]}),
+        "ted": ("e3_ted_snr.csv", "ML", {1: [0.3, 0.1, 0.03, 0.01, 0.003], 8: [0.3, 0.1, 0.03, 0.01]})}
 
 
 def load(name):
@@ -25,7 +25,9 @@ def load(name):
             k = (r["scheme"], int(r["L"]), float(r["snr_db"]))
             pooled[k][0] += float(r["value"]); pooled[k][1] += float(r["n"])
             seeds[k].append(float(r["rate"]))
-    return {k: v[0] / v[1] for k, v in pooled.items()}, {k: float(np.std(v)) for k, v in seeds.items()}
+    # sample standard deviation over the training seeds (ddof = 1)
+    return {k: v[0] / v[1] for k, v in pooled.items()}, {k: float(np.std(v, ddof=1)) if len(v) > 1 else 0.0
+                                                         for k, v in seeds.items()}
 
 
 def snr_at(pts, target):

@@ -17,13 +17,36 @@ from pmi_net import rel_gain, kb_residual_var, CtxPrior, obs_features, past_toke
 
 LABELS = {"PS": "Per-sentence", "ML": "Per-sentence ML", "HMM": "HMM filter", "LinCtx": "Linear context",
           "DF": "Decision feedback", "MemF": "Memory fusion", "RCA": "Proposed RCA", "Genie": "Genie context",
-          "RCA-L": "RCA, LMMSE tokens", "RCA-LN": "RCA, LMMSE tokens, no reliability"}
-# checkpoint variant behind each learned scheme, and the past-token type it reads
-NET_OF = {"RCA": ("kb", "kb"), "MemF": ("zf", "zf"), "RCA-L": ("rca", "lmmse"), "RCA-LN": ("norel", "lmmse"),
-          "DF": ("clean", "df"), "Genie": ("kb", "genie")}
-# Genie context: the proposed network itself, whose earlier tokens carry the true
-# sentences with the reliability they were actually received with. Decision
-# feedback keeps its own network trained on the clean past.
+          "RCA-L": "RCA, LMMSE tokens", "RCA-NR": "RCA without reliability", "MemF-ZF": "Memory fusion, ZF",
+          "DF-C": "Decision feedback, clean training", "RCA-NN": "RCA without null token",
+          "RCA-MIX": "RCA, mixed training"}
+# Revision (CTX_SUF = "R"): every learned network trained for 15,000 one-cycle steps,
+# five seeds, checkpoint by validation error (intents) or validation loss (talks).
+# CTX_SUF = "" loads the networks of the first submission.
+SUF = os.environ.get("CTX_SUF", "R")
+SEEDS_ALL = [int(x) for x in os.environ.get("CTX_SEEDS", "0,1,2,3,4").split(",")]
+# checkpoint variant behind each learned scheme, and the past-token type it reads.
+# Memory fusion stores the per-sentence LMMSE estimate (the output of an MMSE decoder)
+# without reliability; MemF-ZF stores the clipped equalized observation instead.
+# Decision feedback is trained on its own decided past; DF-C on the clean past.
+# Genie context: the network trained on the clean past, fed the true past.
+NET_OF = {"RCA": ("kb", "kb"), "RCA-NR": ("kbn", "kb"), "RCA-L": ("rca", "lmmse"),
+          "MemF": ("norel", "lmmse"), "MemF-ZF": ("zf", "zf"),
+          "DF": ("dfo", "df"), "DF-C": ("clean", "df"), "Genie": ("clean", "true")}
+if SUF == "":                                    # first submission
+    NET_OF = {"RCA": ("kb", "kb"), "MemF": ("zf", "zf"), "RCA-L": ("rca", "lmmse"), "RCA-LN": ("norel", "lmmse"),
+              "DF": ("clean", "df"), "Genie": ("kb", "genie"), "RCA-NR": ("kbn", "kb")}
+
+
+EXACT = os.environ.get("CTX_EXACT", "1") == "1"   # exact likelihood for detection (revision)
+
+
+@torch.no_grad()
+def _avg_ll(r, a, v, cs, bs=2048):
+    """log-likelihood (9) with the averaged noise variance v, [n, P]"""
+    c2 = (cs ** 2).T
+    return torch.cat([(a[i:i+bs] * r[i:i+bs] / v[i:i+bs]) @ cs.T - 0.5 * (a[i:i+bs] ** 2 / v[i:i+bs]) @ c2
+                      for i in range(0, r.shape[0], bs)])
 
 
 @torch.no_grad()
@@ -41,7 +64,7 @@ def _ckpt(name):
 def load_intent(name):
     ck = _ckpt(name)
     net = CtxIntent(use_rel=ck["use_rel"], Wmax=ck["Wn"], cur_rel=ck.get("cur_rel", ck["use_rel"]),
-                    aux=ck.get("aux", 0)).to(DEVICE)
+                    aux=ck.get("aux", 0), use_null=ck.get("use_null", True)).to(DEVICE)
     net.load_state_dict(ck["state"]); net.eval()
     return net, ck
 
@@ -70,8 +93,12 @@ class _Base:
         if kind == "zf":
             return past_tokens("zf", r, a, v, lam)
         hi = torch.full_like(r, REL_HI)
-        if kind == "df":
-            return self.pool[ml_detect(self.pool, r, a, v)] / lam.sqrt(), hi
+        if kind == "true":
+            return tb.s / lam.sqrt(), hi
+        if kind == "df":                        # per-sentence ML with the exact likelihood
+            j = torch.cat([tb.exact_ll(r[i:i+4096], a[i:i+4096], self.pool).argmax(-1)
+                           for i in range(0, r.shape[0], 4096)])
+            return self.pool[j] / lam.sqrt(), hi
         if kind == "genie":
             # the genie replaces the content of every earlier token by the true
             # sentence and keeps the reliability that sentence was received with
@@ -88,11 +115,17 @@ class IntentEval(_Base):
     """MultiWOZ intent receivers for one training seed."""
     # open-world knowledge base: the proposed receiver and the genie use the
     # Gaussian-mixture soft decision (kbr); every other mapping is shared
-    NET = dict(NET_OF, RCA=("kbr", "kbr"), Genie=("kbr", "genie"), **{"RCA-X": ("kbrx", "kbrx")})
+    NET = dict(NET_OF, RCA=("kbr", "kbr"), **{"RCA-NR": ("kbrn", "kbr"), "MemF": ("lmn", "lmmse"),
+                                               "RCA-NN": ("kbrnull", "kbr"), "RCA-MIX": ("kbrmix", "kbr")})
+    if SUF == "":
+        NET = dict(NET_OF, RCA=("kbr", "kbr"), Genie=("kbr", "genie"), **{"RCA-NR": ("kbrn", "kbr")})
+    KEYS = ("ps", "kbr", "lmn", "zf", "dfo", "clean", "kbrn", "rca", "kbrnull", "kbrmix")
+    BETA_HMM = float(os.environ.get("BETA_HMM", 1.0))   # likelihood scale of the HMM filter (validation)
 
-    def __init__(self, tb, seed, shuffle=False, keys=("ps", "rca", "norel", "clean", "kbr", "zf")):
+    def __init__(self, tb, seed, shuffle=False, keys=None, split="test"):
         self.tb = tb
-        z = np.load(os.path.join(CACHE, "woz_test.npz"), allow_pickle=True)
+        keys = keys if keys is not None else (self.KEYS if SUF else ("ps", "rca", "norel", "clean", "kbr", "zf"))
+        z = np.load(os.path.join(CACHE, f"woz_{split}.npz"), allow_pickle=True)
         lab = z["lab"]
         if shuffle:
             lab = lab[np.random.default_rng(0).permutation(len(lab))]
@@ -110,7 +143,7 @@ class IntentEval(_Base):
         # knowledge base: unique training turns (open world for the test turns)
         _, first = np.unique(ztr["txt"].astype(str), return_index=True)
         self.pool = tb.basis.fwd(torch.tensor(ztr["emb"][first], device=DEVICE))
-        self.nets = {k: load_intent(f"woz_int_{k}_s{seed}") for k in keys}
+        self.nets = {k: load_intent(f"woz_int_{k}{SUF}_s{seed}") for k in keys}
 
     @torch.no_grad()
     def run(self, key, cur, past, W):
@@ -128,7 +161,7 @@ class IntentEval(_Base):
     def hmm(self, lpost):
         """forward filter over each dialogue; the per-turn log-likelihood is the
         per-sentence log posterior minus the log marginal intent prior"""
-        lc = torch.log_softmax(lpost, -1) - self.logmarg
+        lc = self.BETA_HMM * (torch.log_softmax(lpost, -1) - self.logmarg)
         pos = self.tb.pos
         la = torch.empty_like(lc)
         for p in range(int(pos.max()) + 1):
@@ -144,7 +177,8 @@ class IntentEval(_Base):
 
     def all_schemes(self, r, a, v, W=None, schemes=None):
         W = self.W if W is None else W
-        want = schemes or ["PS", "HMM", "DF", "MemF", "RCA", "Genie", "RCA-L", "RCA-LN"]
+        want = schemes or (["PS", "HMM", "DF", "MemF", "RCA", "Genie", "RCA-NR", "RCA-L", "MemF-ZF"] if SUF
+                           else ["PS", "HMM", "DF", "MemF", "RCA", "Genie", "RCA-L", "RCA-LN"])
         cur = obs_features(r, a, v, self.tb.lam)
         res, toks = {}, {}
         if "PS" in want or "HMM" in want:
@@ -162,10 +196,14 @@ class SentenceEval(_Base):
     """TED sentence detection receivers for one training seed."""
     NET = NET_OF                                 # closed-world knowledge base
 
-    def __init__(self, tb, seed, keys=("rca", "norel", "clean", "kb", "zf")):
+    KEYS = ("kb", "norel", "zf", "dfo", "clean", "kbn", "rca")
+    BETA_LIN = float(os.environ.get("BETA_LIN", 1.0))   # scale of the linear context term (validation)
+
+    def __init__(self, tb, seed, keys=None):
         self.tb = tb
+        keys = keys if keys is not None else (self.KEYS if SUF else ("rca", "norel", "clean", "kb", "zf"))
         self.pool = tb.cand_s                    # shared knowledge base = candidate pool
-        self.nets = {k: load_prior(f"ted_pmi_{k}_s{seed}") for k in keys}
+        self.nets = {k: load_prior(f"ted_pmi_{k}{SUF}_s{seed}") for k in keys}
         self.g = {k: n[0].cand_emb(tb.cand_s / tb.lam.sqrt()).detach() for k, n in self.nets.items()}
 
     @torch.no_grad()
@@ -186,13 +224,11 @@ class SentenceEval(_Base):
         c = SentenceEval._shared
         if c.get("key") != key:
             c.clear(); c["key"] = key
-            tb = self.tb; cs = tb.cand_s; c2 = (cs ** 2).T
-            LL = torch.empty(tb.n, cs.shape[0], device=DEVICE)
-            for i in range(0, tb.n, 2048):
-                sl = slice(i, i + 2048)
-                LL[sl] = (a[sl] * r[sl] / v[sl]) @ cs.T - 0.5 * (a[sl] ** 2 / v[sl]) @ c2
-            c["LL"] = LL
-            c["ML"] = torch.cat([LL[i:i+4096].argmax(-1) for i in range(0, tb.n, 4096)])
+            tb = self.tb; cs = tb.cand_s
+            # detection uses the exact likelihood; the stored soft decisions use the
+            # averaged-variance likelihood (8), as in training
+            c["LL"] = tb.exact_ll(r, a, cs) if EXACT else _avg_ll(r, a, v, cs)
+            c["ML"] = torch.cat([c["LL"][i:i+4096].argmax(-1) for i in range(0, tb.n, 4096)])
         tb = self.tb; lam = tb.lam
         if "LinCtx" in want and "lin" not in c:
             c["lin"] = tb.linear_prior(r, a, v, W)
@@ -200,14 +236,17 @@ class SentenceEval(_Base):
             kind = self.NET.get(k, (None, None))[1]
             if kind is None or ("tok", kind) in c:
                 continue
-            if kind in ("kb", "kbg", "kbx"):      # soft decisions from the shared likelihood matrix
-                m = torch.cat([torch.softmax(c["LL"][i:i+2048], -1) @ tb.cand_s for i in range(0, tb.n, 2048)])
+            if kind in ("kb", "kbg", "kbx"):      # soft decisions from the averaged-variance likelihood
+                m = torch.cat([torch.softmax(_avg_ll(r[i:i+2048], a[i:i+2048], v[i:i+2048], tb.cand_s), -1) @ tb.cand_s
+                               for i in range(0, tb.n, 2048)])
                 rel = rel_gain(a, v.expand(r.shape), lam) if kind == "kbg" else obs_features(r, a, v, lam)[1]
                 if kind == "kbx":
                     rel = torch.cat([rel, obs_features(r, a, v, lam)[0]], -1)
                 c[("tok", kind)] = (m / lam.sqrt(), rel)
             elif kind == "df":
                 c[("tok", kind)] = (tb.cand_s[c["ML"]] / lam.sqrt(), torch.full_like(r, REL_HI))
+            elif kind == "true":
+                c[("tok", kind)] = (tb.s / lam.sqrt(), torch.full_like(r, REL_HI))
             else:
                 c[("tok", kind)] = self.tokens(kind, r, a, v)
         return c
@@ -225,14 +264,15 @@ class SentenceEval(_Base):
                 sc = sc + self.nets[prior[1]][0].score(prior[2][sl], self.g[prior[1]])
             elif prior is not None and prior[0] == "lin":
                 ip = 1.0 / prior[2][sl]
-                sc = sc - 0.5 * (-2 * (prior[1][sl] * ip) @ cs.T + (ip - 1.0 / lam) @ c2)
+                sc = sc - 0.5 * self.BETA_LIN * (-2 * (prior[1][sl] * ip) @ cs.T + (ip - 1.0 / lam) @ c2)
             out.append(sc.argmax(-1))
         return torch.cat(out)
 
     def all_schemes(self, r, a, v, W=None, schemes=None):
         W = self.W if W is None else W
         tb = self.tb
-        want = schemes or ["ML", "LinCtx", "DF", "MemF", "RCA", "Genie", "RCA-L", "RCA-LN"]
+        want = schemes or (["ML", "LinCtx", "DF", "MemF", "RCA", "Genie", "RCA-NR", "RCA-L", "MemF-ZF"] if SUF
+                           else ["ML", "LinCtx", "DF", "MemF", "RCA", "Genie", "RCA-L", "RCA-LN"])
         c = self._prep(r, a, v, W, want)
         res = {"ML": c["ML"]}
         if "LinCtx" in want:

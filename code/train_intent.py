@@ -32,8 +32,14 @@ from pmi_net import obs_features, past_tokens, kb_residual_var, REL_HI
 
 variant, W, steps, seed = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 if variant == "ps": W = 0
-NOREL = ("norel", "zf", "kbrn")                 # variants whose past tokens carry no reliability
-TOK = {"kbrn": "kbr"}.get(variant, variant)      # kbrn: proposed tokens without the reliability vector
+# revision variants: lmn   LMMSE tokens without reliability, current branch unchanged
+#                    dfo   decision feedback trained on its own decided past (hard KB decisions)
+#                    kbrnull proposed tokens, attention without the null token
+#                    kbrmix  proposed tokens, a fraction MIX of training pasts from other streams
+NOREL = ("norel", "zf", "kbrn", "lmn")           # variants whose past tokens carry no reliability
+TOK = {"kbrn": "kbr", "kbrnull": "kbr", "kbrmix": "kbr"}.get(variant, variant)
+USE_NULL = variant != "kbrnull"
+MIX = float(os.environ.get("MIX", 0.2)) if variant == "kbrmix" else 0.0
 tag = sys.argv[5] if len(sys.argv) > 5 else f"woz_int_{variant}_s{seed}"
 dev = DEVICE
 seed_all(seed)
@@ -58,7 +64,7 @@ RES_VAR = kb_residual_var(POOL_S) if TOK in ("kbr", "kbrx") else None   # open-w
 AUX = 1 if TOK in ("kbx", "kbrx") else 0
 Wn = max(W, 1)
 net = CtxIntent(use_rel=(variant not in NOREL), Wmax=Wn,
-                cur_rel=(variant != "norel"), aux=AUX).to(dev)
+                cur_rel=(variant != "norel"), aux=AUX, use_null=USE_NULL).to(dev)
 opt = torch.optim.AdamW(net.parameters(), lr=3e-4, weight_decay=1e-2)
 sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=3e-4, total_steps=steps, pct_start=0.05)
 M = 512
@@ -86,19 +92,34 @@ def batch(D, gen):
     v = v.expand(r.shape)
     shat, rel = obs_features(r, a, v, lam)
     cs, cr, ps, pr = shat[:, 0], rel[:, 0], shat[:, 1:], rel[:, 1:]
-    if TOK in ("kb", "kbg", "kbr", "kbrx", "zf"):
+    if TOK in ("kb", "kbg", "kbr", "kbrx", "zf", "dfo"):
         otid = D["tid"][w[:, 1:].clamp_min(0)] if D is tr else None
         ps, pr = past_tokens(TOK, r[:, 1:], a[:, 1:], v[:, 1:], lam, POOL_S, otid, POOL_TID, RES_VAR)
     if variant == "clean":
         ps, pr = s[:, 1:] / lam.sqrt(), torch.full_like(pr, REL_HI)
-    return D["lab"][idx], cs, cr, ps, pr, valid[:, 1:]
+    vp = valid[:, 1:]
+    if MIX > 0 and D is tr:                      # unrelated pasts: windows of other samples (training only)
+        sel = torch.nonzero(torch.rand(M, generator=gen, device=dev) < MIX).squeeze(1)
+        if len(sel) > 1:
+            src = sel[torch.randperm(len(sel), generator=gen, device=dev)]
+            ps, pr, vp = ps.clone(), pr.clone(), vp.clone()
+            ps[sel], pr[sel], vp[sel] = ps[src], pr[src], vp[src]
+    return D["lab"][idx], cs, cr, ps, pr, vp
 
 def loss_of(b):
     y, cs, cr, ps, pr, valid = b
     return F.cross_entropy(net(cs, cr, ps, pr, valid), y)
 
+def err_of(b):
+    y, cs, cr, ps, pr, valid = b
+    return (net(cs, cr, ps, pr, valid).argmax(-1) != y).float().mean()
+
+# checkpoint rule: SELECT=loss (validation cross-entropy, the original rule) or
+# SELECT=err (validation error rate); VAL_N validation batches of M samples
+SELECT = os.environ.get("SELECT", "loss")
+VAL_N = int(os.environ.get("VAL_N", 16))
 gv = torch.Generator(device=dev); gv.manual_seed(777)
-val_batches = [batch(va, gv) for _ in range(16)]
+val_batches = [batch(va, gv) for _ in range(VAL_N)]
 gen = torch.Generator(device=dev); gen.manual_seed(seed + 1000)
 t0 = time.time(); log = []; best = (1e9, None, -1)
 for it in range(steps):
@@ -111,15 +132,18 @@ for it in range(steps):
         net.eval()
         with torch.no_grad():
             vl = float(np.mean([loss_of(b).item() for b in val_batches]))
-        if vl < best[0]:
-            best = (vl, copy.deepcopy(net.state_dict()), it + 1)
-        log.append([it + 1, loss.item(), vl])
-        print(f"{tag} it {it+1} loss {loss.item():.4f} val {vl:.4f} t {time.time()-t0:.0f}s", flush=True)
+            ve = float(np.mean([err_of(b).item() for b in val_batches]))
+        crit = ve if SELECT == "err" else vl
+        if crit < best[0]:
+            best = (crit, copy.deepcopy(net.state_dict()), it + 1)
+        log.append([it + 1, loss.item(), vl, ve])
+        print(f"{tag} it {it+1} loss {loss.item():.4f} val {vl:.4f} verr {ve:.4f} t {time.time()-t0:.0f}s", flush=True)
 os.makedirs(CKPT, exist_ok=True)
 torch.save({"state": best[1], "best_it": best[2], "best_val": best[0], "variant": variant, "W": W,
             "Wn": Wn, "seed": seed, "steps": steps, "use_rel": variant not in NOREL,
-            "cur_rel": variant != "norel", "aux": AUX,
+            "cur_rel": variant != "norel", "aux": AUX, "select": SELECT, "val_n": VAL_N,
+            "use_null": USE_NULL, "mix": MIX,
             "params": sum(p.numel() for p in net.parameters())}, os.path.join(CKPT, tag + ".pt"))
 with open(os.path.join(CKPT, tag + "_log.json"), "w") as f:
     json.dump(log, f)
-print("saved", tag, "best it", best[2], "val", round(best[0], 4))
+print("saved", tag, "best it", best[2], SELECT, round(best[0], 4))

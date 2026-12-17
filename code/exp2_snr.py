@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from receivers import *
 
 which = sys.argv[1]
-SEEDS = [0, 1, 2]
+SEEDS = SEEDS_ALL
 if which == "woz":
     tb = TestBed("woz")
     grid = {1: [x * 2.5 for x in range(-6, 13)], 8: [x * 2.5 for x in range(-6, 13)]}

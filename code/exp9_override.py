@@ -21,7 +21,7 @@ import os, sys, csv, numpy as np, torch
 sys.path.insert(0, os.path.dirname(__file__))
 from receivers import *
 
-SEEDS = [0, 1, 2]
+SEEDS = SEEDS_ALL
 POINTS = {"ted": [0.0, 10.0], "woz": [0.0, 10.0]}
 NDR = {"ted": int(os.environ.get("E9_TED_DRAWS", 64)), "woz": int(os.environ.get("E9_WOZ_DRAWS", 128))}
 SCHEMES = ["RCA", "MemF", "Genie"]
@@ -67,10 +67,10 @@ rows = []
 for corpus in ["ted", "woz"]:
     tb = TestBed(corpus)
     if corpus == "ted":
-        evs = {s: SentenceEval(tb, s, keys=("kb", "zf")) for s in SEEDS}
+        evs = {s: SentenceEval(tb, s, keys=("kb", "norel", "clean")) for s in SEEDS}
         mask, outcomes = tb.pos >= CFG["Wmax"], outcomes_ted
     else:
-        evs = {s: IntentEval(tb, s, keys=("ps", "kbr", "zf")) for s in SEEDS}
+        evs = {s: IntentEval(tb, s, keys=("ps", "kbr", "lmn", "clean")) for s in SEEDS}
         mask, outcomes = tb.pos >= 1, outcomes_woz
     for snr in POINTS[corpus]:
         acc = {}

@@ -129,6 +129,22 @@ def kb_mean(r, a, v, pool_s, obs_tid=None, pool_tid=None, bs=2048, res_var=None)
     return torch.cat(out)
 
 
+@torch.no_grad()
+def kb_hard(r, a, v, pool_s, obs_tid=None, pool_tid=None, bs=1024):
+    """Hard decision of a received sentence: the knowledge-base entry of largest
+    likelihood (per-sentence ML). With obs_tid/pool_tid, entries carrying the
+    observation's own text are excluded, as for the soft decision."""
+    c2 = (pool_s ** 2).T
+    out = []
+    for i in range(0, r.shape[0], bs):
+        sl = slice(i, i + bs)
+        ll = (a[sl] * r[sl] / v[sl]) @ pool_s.T - 0.5 * (a[sl] ** 2 / v[sl]) @ c2
+        if obs_tid is not None:
+            ll = ll.masked_fill(obs_tid[sl].view(-1, 1) == pool_tid.view(1, -1), -float("inf"))
+        out.append(pool_s[ll.argmax(-1)])
+    return torch.cat(out)
+
+
 def zf_features(r, a, lam):
     """Equalized (zero-forcing) observation in whitened units, clipped, as a
     conventional memory stores channel-decoder outputs without channel quality."""
@@ -151,4 +167,8 @@ def past_tokens(kind, r, a, v, lam, pool_s=None, obs_tid=None, pool_tid=None, re
         return m, torch.cat([rel, obs_features(r, a, v, lam)[0]], -1)
     if kind == "zf":
         return zf_features(r, a, lam), torch.zeros_like(r)
+    if kind == "dfo":                 # decided past sentence, flagged as fully reliable
+        m = kb_hard(r.reshape(-1, shp[-1]), a.reshape(-1, shp[-1]), v.reshape(-1, shp[-1]), pool_s,
+                    None if obs_tid is None else obs_tid.reshape(-1), pool_tid).reshape(shp)
+        return m / lam.sqrt(), torch.full_like(r, REL_HI)
     return obs_features(r, a, v, lam)

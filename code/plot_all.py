@@ -29,13 +29,18 @@ MS = plt.rcParams["lines.markersize"]
 # dash-dot = conventional scheme, dotted = reference)
 LABELS = {"PS": "Per-sentence", "ML": "Per-sentence ML", "HMM": "HMM filter", "LinCtx": "Linear context",
           "DF": "Decision feedback", "MemF": "Memory fusion", "RCA": "Proposed RCA", "Genie": "Genie context",
-          "RCA-L": "RCA, LMMSE tokens", "RCA-LN": "RCA, LMMSE tokens, no reliability"}
+          "RCA-L": "RCA, LMMSE tokens", "RCA-LN": "RCA, LMMSE tokens, no reliability",
+          "RCA-NR": "RCA, no reliability", "MemF-ZF": "Memory fusion, ZF", "DF-C": "Decision feedback, clean",
+          "RCA-NN": "RCA, no null token", "RCA-MIX": "RCA, mixed pasts"}
 STYLE = {"RCA": ("#c62828", "o", "-"), "PS": ("#616161", "s", "-."), "ML": ("#616161", "s", "-."),
          "HMM": ("#2e7d32", "^", "-."), "LinCtx": ("#2e7d32", "^", "-."), "DF": ("#ef6c00", "v", "-."),
          "MemF": ("#1565c0", "D", "-."), "Genie": ("#000000", "x", ":"),
-         "RCA-L": ("#6a1b9a", "p", "-"), "RCA-LN": ("#8d6e63", "h", "-")}
-ORDER = ["RCA", "RCA-L", "RCA-LN", "PS", "ML", "HMM", "LinCtx", "DF", "MemF", "Genie"]
-MAIN_WOZ = ["RCA", "PS", "HMM", "DF", "MemF", "Genie"]
+         "RCA-L": ("#6a1b9a", "p", "-"), "RCA-LN": ("#8d6e63", "h", "-"),
+         "RCA-NR": ("#ad1457", "<", "-"), "RCA-NN": ("#00838f", ">", "-"), "RCA-MIX": ("#4e342e", "*", "-"),
+         "MemF-ZF": ("#5c6bc0", "d", "-."), "DF-C": ("#ffa000", "1", "-.")}
+ORDER = ["RCA", "RCA-NR", "RCA-L", "RCA-LN", "RCA-NN", "RCA-MIX", "PS", "ML", "HMM", "LinCtx", "DF", "DF-C",
+         "MemF", "MemF-ZF", "Genie"]
+MAIN_WOZ = ["RCA", "PS", "HMM", "DF", "MemF"]   # no dialogue genie: see Sec. VI-B
 MAIN_TED = ["RCA", "ML", "LinCtx", "DF", "MemF", "Genie"]
 FACE = {"Genie": "full"}
 
@@ -118,6 +123,10 @@ def fig_theory():
            Line2D([], [], color="0.2", ls="none", marker="o", mfc="white", label="Monte Carlo")]
     legend(a1, handles=key, loc="upper right")
     save(fig, "fig_pep")
+
+
+def fig_gain():
+    """high-SNR gain G_L(Delta); removed from the manuscript in the revision (values quoted in Sec. IV)"""
     fig, (a2,) = canvas(1)
     g = read("e1_gain.csv")
     for L, c, m in [(1, "#c62828", "o"), (2, "#1565c0", "^"), (4, "#2e7d32", "s"), (8, "#6a1b9a", "D")]:
@@ -155,7 +164,7 @@ def fig_snr(csvname, main, outname, ylab, ylim, xr=None, yticks=None, legend_at=
         save(fig, f"{outname}_L{L}")
 
 
-def fig_snr_ratio(csvname, main, ref, outname, ylab, xr, ylim):
+def fig_snr_ratio(csvname, main, ref, outname, ylab, xr, ylim_of):
     """error rate of every scheme divided by that of the per-sentence receiver"""
     rows = [r for r in read(csvname) if r["metric"] == "err"]
     p = pooled(rows, ["scheme", "L", "snr_db"], metric_col="value")
@@ -167,8 +176,8 @@ def fig_snr_ratio(csvname, main, ref, outname, ylab, xr, ylim):
                          if kk == k and LL == L and lo <= float(s) <= hi)
             if pts:
                 x, y = zip(*pts); curve(ax, k, x, y)
-        ax.set_xlabel("Average SNR (dB)"); ax.set_ylabel(ylab); ax.set_ylim(*ylim)
-        legend(ax, main, loc="lower left" if L == "1" else "upper right", ncol=2)
+        ax.set_xlabel("Average SNR (dB)"); ax.set_ylabel(ylab); ax.set_ylim(*ylim_of[L])
+        legend(ax, main, loc="lower left", ncol=2)
         save(fig, f"{outname}_L{L}")
 
 
@@ -192,7 +201,7 @@ def fig_doppler():
     ax.set_xscale("symlog", linthresh=0.01, linscale=0.4)
     ax.set_xlim(-0.001, 2.2); ax.set_ylim(0.5, 1.04)
     ax.set_xticks([0, 0.01, 0.1, 1, 1.6]); ax.set_xticklabels(["0", "0.01", "0.1", "1", "Indep."])
-    ax.set_xlabel("Normalized Doppler $\\nu = f_D T_s$")
+    ax.set_xlabel("Normalized Doppler $\\nu = f_D T_{\\mathrm{slot}}$")
     ax.set_ylabel("Error rate relative to per-sentence")
     legend(ax, MAIN_WOZ, loc="center", bbox_to_anchor=(0.5, 0.775), ncol=2)
     save(fig, "fig_doppler")
@@ -226,18 +235,15 @@ def fig_attention():
     fig, axs = canvas(1)
     ax = axs[0]
     hs = []
-    for corpus, ls, lab in [("ted", "-", "TED"), ("woz", "--", "MultiWOZ")]:
-        for k in ["RCA", "MemF"]:
-            rr = sorted((float(r["snr_bin_db"]), float(r["rel_weight"])) for r in rows
-                        if r["corpus"] == corpus and r["scheme"] == k and int(r["count"]) >= 1000)
-            if rr:
-                x, y = zip(*rr)
-                c, m, _ = STYLE[k]
-                ax.plot(x, y, color=c, marker=m, ls=ls, mfc="white")
-                hs.append(Line2D([], [], color=c, marker=m, ls=ls, mfc="white", label=f"{LABELS[k]}, {lab}"))
+    keys = ["RCA", "MemF", "MemF-ZF"]               # talks; the dialogue values are quoted in the text
+    for k in keys:
+        rr = sorted((float(r["snr_bin_db"]), float(r["rel_weight"])) for r in rows
+                    if r["corpus"] == "ted" and r["scheme"] == k and int(r["count"]) >= 1000)
+        if rr:
+            x, y = zip(*rr); curve(ax, k, x, y)
     ax.axhline(1.0, color="0.5", lw=0.8, ls=":")
     ax.set_xlabel("Realized SNR of the past sentence (dB)"); ax.set_ylabel("Relative attention weight")
-    legend(ax, handles=hs, loc="lower right")
+    legend(ax, keys, loc="lower right")
     save(fig, "fig_attention")
 
 
@@ -248,12 +254,15 @@ FIGS = {"theory": fig_theory,
                                legend_at={"1": dict(loc="upper right"), "8": dict(loc="upper right")}),
         "ted": lambda: fig_snr_ratio("e3_ted_snr.csv", MAIN_TED, "ML", "fig_ted",
                                      "Error rate relative to per-sentence ML",
-                                     {"1": (-10, 20), "8": (-12.5, 0)}, (0.55, 1.3)),
-        "doppler": fig_doppler, "window": fig_window, "attention": fig_attention}
+                                     {"1": (-10, 20), "8": (-12.5, 0)}, {"1": (0.5, 1.04), "8": (0.5, 1.04)}),
+        "doppler": fig_doppler, "window": fig_window, "attention": fig_attention, "gain": fig_gain}
+
+PAPER = ["theory", "woz", "ted", "doppler", "attention"]   # figures of the manuscript
+# "window" (context window, E5) and "gain" (G_L) are quoted in the text only; run them by name
 
 if __name__ == "__main__":
     os.makedirs(FIG, exist_ok=True)
-    for name in (sys.argv[1:] or FIGS):
+    for name in (sys.argv[1:] or PAPER):
         try:
             FIGS[name]()
         except FileNotFoundError as e:

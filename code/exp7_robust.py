@@ -10,7 +10,7 @@ import os, sys, csv, torch
 sys.path.insert(0, os.path.dirname(__file__))
 from receivers import *
 
-SEEDS = [0, 1, 2]
+SEEDS = SEEDS_ALL
 prow, srow = [], []
 for corpus, L, snr, draws in [("woz", 8, 0.0, [51, 52, 53, 54]), ("ted", 1, 10.0, [51, 52])]:
     tb = TestBed(corpus)
@@ -32,15 +32,17 @@ for corpus, L, snr, draws in [("woz", 8, 0.0, [51, 52, 53, 54]), ("ted", 1, 10.0
     tbs = TestBed(corpus, shuffle=True)
     if corpus == "woz":
         evs = {s: IntentEval(tbs, s, shuffle=True) for s in SEEDS}
+        shs = ["PS", "HMM", "DF", "MemF", "RCA", "Genie", "RCA-NR", "RCA-L", "MemF-ZF", "RCA-NN", "RCA-MIX"]
         mask = torch.ones(tbs.n, dtype=torch.bool, device=DEVICE); snrs = [-5.0, 0.0, 10.0]
     else:
         evs = {s: SentenceEval(tbs, s) for s in SEEDS}; mask = tbs.pos >= CFG["Wmax"]; snrs = [5.0, 10.0, 20.0]
+        shs = None
     for sn in snrs:
         acc = {}
         for dr in draws:
             r, a, v = tbs.channel(1, sn, seed=dr * 7 + int(sn))
             for s in SEEDS:
-                for k, e in evs[s].all_schemes(r, a, v).items():
+                for k, e in evs[s].all_schemes(r, a, v, schemes=shs).items():
                     if not k.endswith("_cos"): acc.setdefault((k, s), []).append(e[mask])
         for (k, s), lst in sorted(acc.items()):
             x = torch.cat(lst); srow.append([corpus, k, s, 1, sn, x.sum().item(), x.mean().item(), x.numel()])

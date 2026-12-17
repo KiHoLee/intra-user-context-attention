@@ -40,10 +40,30 @@ class TestBed:
 
     def channel(self, L, snr_db, fdT=CFG["fdT"], Gp_db=CFG["Gp_db"], seed=1):
         gen = torch.Generator(device=self.dev); gen.manual_seed(seed)
-        H = gen_channel(self.nS, self.T, L, fdT, gen)
+        if L == 0:                       # no fading (AWGN): unit gain with a random phase per slot
+            ph = torch.rand(self.nS, self.T, 1, generator=gen, device=self.dev) * 2 * math.pi
+            H = torch.polar(torch.ones(self.nS, self.T, CFG["K"], device=self.dev), ph.expand(-1, -1, CFG["K"]))
+        else:
+            H = gen_channel(self.nS, self.T, L, fdT, gen)
         Hs = H[self.sid_t, self.pos].unsqueeze(1)
         r, a, v = transmit(self.s.unsqueeze(1), self.basis, Hs, snr_db, Gp_db, gen)
+        # noise and channel-estimation error variance of this draw, for the exact likelihood
+        sig2 = 10 ** (-snr_db / 10); sigp2 = sig2 / 10 ** (Gp_db / 10)
+        self.noise = (sig2, sigp2 / (1 + sigp2))
         return r[:, 0], a[:, 0], v[:, 0]
+
+    def exact_ll(self, r, a, pool_s, bs=2048):
+        """exact log-likelihood of every pool entry: given the symbol z, the
+        aligned noise is Gaussian with variance sigma^2 + sigma_e^2 |z|^2, so each
+        candidate has its own variance; returns [n, P] up to a common constant"""
+        sig2, sige2 = self.noise
+        b2 = self.basis.beta ** 2
+        vc = ((sig2 + sige2 * b2 * (pool_s[:, 0::2] ** 2 + pool_s[:, 1::2] ** 2)) / 2).repeat_interleave(2, dim=-1)
+        ivc = 1.0 / vc
+        A, B, C = (pool_s * ivc).T, (pool_s ** 2 * ivc).T, ivc.T
+        lv = 0.5 * torch.log(vc).sum(-1)
+        return torch.cat([(a[i:i+bs] * r[i:i+bs]) @ A - 0.5 * (a[i:i+bs] ** 2) @ B
+                          - 0.5 * (r[i:i+bs] ** 2) @ C - lv for i in range(0, r.shape[0], bs)])
 
     def windowed(self, x, W):
         w = self.win[:, :W + 1]

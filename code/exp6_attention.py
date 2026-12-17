@@ -3,6 +3,7 @@
 Last-layer attention of the query token over [query, null, past sentences],
 averaged over heads, for the proposed RCA and for memory fusion, flat fading,
 independent slots, average SNR 0 dB (WOZ) and 10 dB (TED), training seed 0, trained window W.
+  e6_attn_null.csv   : mean null weight of RCA and RCA-MIX, dialogue streams in order and shuffled
   e6_attn_rel.csv    : mean attention on a past sentence versus that sentence's
                        realized SNR (bins of 2.5 dB), for RCA and MemF
   e6_attn_switch.csv : WOZ, mean attention on the null token and on the most
@@ -19,7 +20,7 @@ for corpus, snr in [("woz", 0.0), ("ted", 10.0)]:
     tb = TestBed(corpus); lam = tb.lam
     ev = IntentEval(tb, 0) if corpus == "woz" else SentenceEval(tb, 0)
     W = ev.W
-    nets = {"RCA": ev.NET["RCA"], "MemF": ev.NET["MemF"]}
+    nets = {k: ev.NET[k] for k in (["RCA", "MemF", "MemF-ZF", "RCA-MIX"] if corpus == "woz" else ["RCA", "MemF", "MemF-ZF"])}
     acc = {}
     for dr in range(41, 297):                   # 256 draws (smooth sparse low-SNR bins)
         r, a, v = tb.channel(1, snr, seed=dr)
@@ -53,6 +54,26 @@ for corpus, snr in [("woz", 0.0), ("ted", 10.0)]:
     for (name, b0), (sm, ct) in sorted(acc.items()):
         rows.append([corpus, name, b0 + 1.25, sm / ct, ct])
     print(corpus, "done", flush=True)
+# null weight of RCA and RCA-MIX on the dialogue test streams in order and shuffled
+nrows = []
+for shuf in (False, True):
+    tb = TestBed("woz", shuffle=shuf); ev = IntentEval(tb, 0, shuffle=shuf)
+    for name in ("RCA", "RCA-MIX"):
+        key, kind = ev.NET[name]; net = ev.nets[key][0]
+        nw = []
+        for dr in range(41, 57):
+            r, a, v = tb.channel(1, 0.0, seed=dr)
+            shat, rel = ev.tokens(kind, r, a, v)
+            sw, valid = tb.windowed(shat, ev.W); rw, _ = tb.windowed(rel, ev.W)
+            att = torch.cat([net.attention(sw[i:i+4096, 1:], rw[i:i+4096, 1:], valid[i:i+4096, 1:])
+                             for i in range(0, tb.n, 4096)])
+            has = valid[:, 1]
+            nw.append(att[has, 1])
+        x = torch.cat(nw)
+        nrows.append(["shuffled" if shuf else "ordered", name, x.mean().item(), x.numel()])
+        print("null weight", nrows[-1], flush=True)
+with open(os.path.join(DATA, "e6_attn_null.csv"), "w", newline="") as fo:
+    w = csv.writer(fo); w.writerow(["streams", "scheme", "null_weight", "count"]); w.writerows(nrows)
 with open(os.path.join(DATA, "e6_attn_rel.csv"), "w", newline="") as fo:
     w = csv.writer(fo); w.writerow(["corpus", "scheme", "snr_bin_db", "rel_weight", "count"]); w.writerows(rows)
 with open(os.path.join(DATA, "e6_attn_switch.csv"), "w", newline="") as fo:

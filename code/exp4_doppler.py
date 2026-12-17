@@ -9,7 +9,7 @@ import os, sys, csv, torch
 sys.path.insert(0, os.path.dirname(__file__))
 from receivers import *
 
-SEEDS = [0, 1, 2]
+SEEDS = SEEDS_ALL
 FDT = [0.0, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, None]
 rows = []
 for corpus, snr, draws in [("woz", 0.0, [21, 22, 23, 24]), ("ted", 10.0, [21, 22])]:

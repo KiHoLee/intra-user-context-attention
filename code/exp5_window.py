@@ -8,7 +8,7 @@ import os, sys, csv, torch
 sys.path.insert(0, os.path.dirname(__file__))
 from receivers import *
 
-SEEDS = [0, 1, 2]
+SEEDS = SEEDS_ALL
 rows = []
 L = 8
 for corpus, snr, Ws, draws in [("woz", 0.0, [1, 2, 3, 4, 5, 6, 8], [31, 32, 33, 34]),

@@ -29,21 +29,30 @@ one stream per dialogue, the active intent as the label) with all-MiniLM-L6-v2
 
 ## Training
 
-Three seeds (0, 1, 2) per learned scheme. Checkpoints go to `ckpt/`.
+Five seeds (0 to 4) per learned scheme, 15,000 one-cycle steps each, validation every 500
+steps. Intent networks keep the checkpoint with the lowest validation error
+(`SELECT=err`), detection networks the lowest validation loss. Checkpoints go to `ckpt/`
+under the tag given as the last argument (`woz_int_<variant>R_s<seed>`,
+`ted_pmi_<variant>R_s<seed>`); the experiments load them with `CTX_SUF=R`.
 
 | Scheme | MultiWOZ (intent) | TED (sentence detection) |
 |---|---|---|
-| Proposed RCA | `train_intent.py kbr 8 6000 <seed>` | `train_pmi.py kb 16 6000 <seed>` |
-| RCA-NR (no reliability vector) | `train_intent.py kbrn 8 6000 <seed>` | `train_pmi.py kbn 16 6000 <seed>` |
-| RCA-L (LMMSE tokens) | `train_intent.py rca 8 15000 <seed>` | `train_pmi.py rca 16 15000 <seed>` |
-| RCA-LN (LMMSE tokens, no reliability) | `train_intent.py norel 8 15000 <seed>` | `train_pmi.py norel 16 15000 <seed>` |
-| Memory fusion | `train_intent.py zf 8 6000 <seed>` | `train_pmi.py zf 16 6000 <seed>` |
-| Decision feedback (and genie for TED) | `train_intent.py clean 8 15000 <seed>` | `train_pmi.py clean 16 15000 <seed>` |
-| Per-sentence | `train_intent.py ps 8 15000 <seed>` | closed form (ML detection) |
+| Proposed RCA | `SELECT=err train_intent.py kbr 8 15000 <seed> <tag>` | `train_pmi.py kb 16 15000 <seed> <tag>` |
+| RCA-NR (no reliability vector) | `kbrn` | `kbn` |
+| RCA-L (LMMSE tokens with reliability) | `rca` | `rca` |
+| RCA-NN (null token masked) | `kbrnull` | - |
+| RCA-MIX (20% unrelated pasts in training) | `kbrmix` | - |
+| Memory fusion (LMMSE estimates) | `lmn` | `norel` |
+| MemF-ZF (equalized observations) | `zf` | `zf` |
+| Decision feedback (trained on its own decisions) | `dfo` | `dfo` |
+| Genie network (true past; DF-C feeds it decisions) | `clean` | `clean` |
+| Per-sentence | `ps` | closed form (ML detection) |
+| Open-world RCA for the open knowledge base check | - | `kbr` |
 
-The genie context reference reuses the RCA network with the true earlier sentences.
-The variants `kbrx` and `kbx` (soft decision, reliability and LMMSE estimate in one
-token) were tested and are not used in the paper.
+The likelihood exponent of the HMM filter (1.0) and the scale of the linear context
+term (0.5) are chosen on the validation splits by `exp10_checks.py hmm_beta` and
+`lin_beta` with `choose_beta.py`, and passed to the experiments as `BETA_HMM` and
+`BETA_LIN`.
 
 ## Experiments, figures and data
 
@@ -51,27 +60,30 @@ token) were tested and are not used in the paper.
 |---|---|---|
 | Fig. 1 system diagram | (TikZ) | - |
 | Fig. 2 pairwise error probability | `exp1_theory.py` | `e1_pep.csv`, `e1_const.csv`, `e1_const_int.csv` |
-| Fig. 3 high-SNR context gain | `exp1b_gain.py` | `e1_gain.csv` |
-| Figs. 4 and 5 intent error vs SNR (MultiWOZ, L = 1 and 8) | `exp2_snr.py woz` | `e2_woz_snr.csv` |
-| Figs. 6 and 7 error ratio vs SNR (TED, L = 1 and 8) | `exp2_snr.py ted` (or parts `a` to `d`, then `merge`) | `e3_ted_snr.csv` |
-| Fig. 8 normalized Doppler | `exp4_doppler.py` | `e4_doppler.csv` |
-| Figs. 9 and 10 context window | `exp5_window.py` | `e5_window.csv` |
-| Fig. 11 attention vs past-sentence SNR | `exp6_attention.py` | `e6_attn_rel.csv` |
-| Decisions changed by the context vs the SNR of the current sentence (text of Sec. VI) | `exp9_override.py`, numbers by `e9_numbers.py` | `e9_override.csv` |
+| Figs. 3 and 4 intent error vs SNR (MultiWOZ, L = 1 and 8) | `exp2_snr.py woz` | `e2_woz_snr.csv` |
+| Figs. 5 and 6 error ratio vs SNR (TED, L = 1 and 8) | `exp2_snr.py ted` (or parts `a` to `d`, then `merge`) | `e3_ted_snr.csv` |
+| Fig. 7 normalized Doppler | `exp4_doppler.py` | `e4_doppler.csv` |
+| Fig. 8 attention vs past-sentence SNR | `exp6_attention.py` | `e6_attn_rel.csv`, `e6_attn_null.csv` (null-token weight) |
+| Context window (text) | `exp5_window.py` | `e5_window.csv` |
+| High-SNR gain G_L (text of Sec. IV) | `exp1b_gain.py` | `e1_gain.csv` |
+| Decisions changed by the context vs the SNR of the current sentence | `exp9_override.py`, numbers by `e9_numbers.py` | `e9_override.csv` |
 | Pilot gain and shuffled streams | `exp7_robust.py` | `e7_pilot.csv`, `e7_shuffle.csv` |
 | Table IV ablation | `exp8_ablation.py`, `make_tables.py` | `e8_ablation.csv` |
+| Channel without fading, context margin, open knowledge base, scale choice | `exp10_checks.py awgn`, `margin`, `openkb`, `lin_beta`, `hmm_beta` | `e10_*.csv` |
+| Paired-bootstrap intervals and intent switch split | `exp11_stats.py` | `e11_boot.csv`, `e11_switch.csv` |
 | Corpus statistics | `exp0_stats.py` | `e0_lagcorr.csv`, `e0_corpus.csv` |
-| SNR gains and pooled errors | `summarize.py` | `summary_snr.csv`, `summary_points.csv` |
+| SNR gains and pooled errors | `summarize.py`, `rev_numbers.py` | `summary_snr.csv`, `summary_points.csv` |
 
-`python code/plot_all.py` regenerates every result figure in `fig/` from `data/`
-without any simulation. An error rate at an operating point is the sum of the
-`errors` (or `value`) column divided by the sum of `n` over seeds and draws.
+`python code/plot_all.py` regenerates the figures of the paper in `fig/` from `data/`
+without any simulation (`plot_all.py window gain` draws the two context-window graphs
+and the gain curve, whose values the paper quotes in the text). An error rate at an
+operating point is the sum of the `errors` (or `value`) column divided by the sum of
+`n` over seeds and draws.
 
 ## Seeds and conventions
 
 - Training: `seed_all(seed)` fixes the network initialization, the training draws use
-  seed + 1000 and the validation draws seed 777; the checkpoint with the lowest
-  validation loss is kept.
+  seed + 1000 and the validation draws seed 777.
 - Evaluation: the channel-draw seeds are fixed inside each experiment script, and
   every scheme sees the same draws at every operating point. The number of draws grows
   where errors are rare, so that the curves are smooth: on TED, at least about 8,000
@@ -83,6 +95,8 @@ without any simulation. An error rate at an operating point is the sum of the
   N = 192 complex symbols on K = 64 OFDM subcarriers over three OFDM symbols, with unit
   average symbol energy. The channel has L = 1 or 8 Rayleigh taps with power delay
   profile proportional to exp(-l/3), Jakes time correlation with normalized Doppler
-  f_D T_s between consecutive sentence slots (independent slots by default), and
-  pilot-based LMMSE channel estimation with pilot gain G_p (6 dB by default). SNR is
+  f_D T_slot between consecutive sentence slots (independent slots by default), and
+  pilot-based LMMSE channel estimation with pilot gain G_p (6 dB by default). Sentence detection uses the exact likelihood
+  with candidate-dependent noise variance; the stored soft decisions use the
+  averaged-variance likelihood. SNR is
   the average symbol energy over the noise variance per subcarrier.
