@@ -57,6 +57,7 @@ token) were tested and are not used in the paper.
 | Fig. 8 normalized Doppler | `exp4_doppler.py` | `e4_doppler.csv` |
 | Figs. 9 and 10 context window | `exp5_window.py` | `e5_window.csv` |
 | Fig. 11 attention vs past-sentence SNR | `exp6_attention.py` | `e6_attn_rel.csv` |
+| Decisions changed by the context vs the SNR of the current sentence (text of Sec. VI) | `exp9_override.py`, numbers by `e9_numbers.py` | `e9_override.csv` |
 | Pilot gain and shuffled streams | `exp7_robust.py` | `e7_pilot.csv`, `e7_shuffle.csv` |
 | Table IV ablation | `exp8_ablation.py`, `make_tables.py` | `e8_ablation.csv` |
 | Corpus statistics | `exp0_stats.py` | `e0_lagcorr.csv`, `e0_corpus.csv` |
