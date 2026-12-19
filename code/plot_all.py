@@ -31,18 +31,23 @@ LABELS = {"PS": "Per-sentence", "ML": "Per-sentence ML", "HMM": "HMM filter", "L
           "DF": "Decision feedback", "MemF": "Memory fusion", "RCA": "Proposed RCA", "Genie": "Genie context",
           "RCA-L": "RCA, LMMSE tokens", "RCA-LN": "RCA, LMMSE tokens, no reliability",
           "RCA-NR": "RCA, no reliability", "MemF-ZF": "Memory fusion, ZF", "DF-C": "Decision feedback, clean",
-          "RCA-NN": "RCA, no null token", "RCA-MIX": "RCA, mixed pasts"}
+          "RCA-NN": "RCA, no null token", "RCA-MIX": "RCA, mixed pasts", "RCA-FQ": "RCA-FQ",
+          "MemF-Q": "MemF-Q", "DF-Q": "DF-Q"}
+# E14 keys of the dialogue receivers (all with the same current branch) -> paper names
+KEY14 = {"RCA-Q": "RCA", "RCA-Q0": "PS", "HMM-K": "HMM", "DF-K": "DF", "MemF-K": "MemF", "RCA-K": "RCA-FQ"}
 STYLE = {"RCA": ("#c62828", "o", "-"), "PS": ("#616161", "s", "-."), "ML": ("#616161", "s", "-."),
          "HMM": ("#2e7d32", "^", "-."), "LinCtx": ("#2e7d32", "^", "-."), "DF": ("#ef6c00", "v", "-."),
          "MemF": ("#1565c0", "D", "-."), "Genie": ("#000000", "x", ":"),
          "RCA-L": ("#6a1b9a", "p", "-"), "RCA-LN": ("#8d6e63", "h", "-"),
          "RCA-NR": ("#ad1457", "<", "-"), "RCA-NN": ("#00838f", ">", "-"), "RCA-MIX": ("#4e342e", "*", "-"),
-         "MemF-ZF": ("#5c6bc0", "d", "-."), "DF-C": ("#ffa000", "1", "-.")}
-ORDER = ["RCA", "RCA-NR", "RCA-L", "RCA-LN", "RCA-NN", "RCA-MIX", "PS", "ML", "HMM", "LinCtx", "DF", "DF-C",
+         "MemF-ZF": ("#5c6bc0", "d", "-."), "DF-C": ("#ffa000", "1", "-."), "RCA-FQ": ("#6a1b9a", "p", "-"),
+         "MemF-Q": ("#0288d1", "D", "--"), "DF-Q": ("#d84315", "v", "--")}
+ORDER = ["RCA", "RCA-FQ", "MemF-Q", "DF-Q", "RCA-NR", "RCA-L", "RCA-LN", "RCA-NN", "RCA-MIX", "PS", "ML", "HMM", "LinCtx", "DF", "DF-C",
          "MemF", "MemF-ZF", "Genie"]
-MAIN_WOZ = ["RCA", "PS", "HMM", "DF", "MemF"]   # no dialogue genie: see Sec. VI-B
+MAIN_WOZ = ["RCA", "RCA-FQ", "PS", "HMM", "DF", "MemF"]   # no dialogue genie: see Sec. VI-B
 MAIN_TED = ["RCA", "ML", "LinCtx", "DF", "MemF", "Genie"]
-FACE = {"Genie": "full"}
+FACE = {"Genie": "full", "MemF-Q": "full", "DF-Q": "full"}
+MAIN_WOZ15 = ["RCA", "RCA-FQ", "MemF-Q", "DF-Q", "HMM", "DF", "MemF"]
 
 BOX_W, BOX_H, CAN_H = 2.80, 2.10, 2.62
 LEFT, BOT = 0.55, 0.45                     # inches from the canvas edge to the box
@@ -247,6 +252,73 @@ def fig_attention():
     save(fig, "fig_attention")
 
 
+# ---------------- Figs. 3-4 and 6 from E14 (dialogues) ----------------
+def read14(name, keys):
+    rows = read(name)
+    for r in rows: r["scheme"] = KEY14.get(r["scheme"], "x")
+    return pooled([r for r in rows if r["scheme"] != "x"], keys)
+
+
+def fig_woz14():
+    p = read14("e14_snr.csv", ["scheme", "L", "snr_db"])
+    yt = [0.08, 0.1, 0.15, 0.2, 0.3, 0.5, 0.8]
+    for L in ["1", "8"]:
+        fig, (ax,) = canvas(1)
+        for k in MAIN_WOZ:
+            pts = sorted((float(s), v) for (kk, LL, s), v in p.items() if kk == k and LL == L and float(s) <= 25)
+            if pts:
+                x, y = zip(*pts); curve(ax, k, x, y)
+        ax.set_yscale("log"); ax.set_xlabel("Average SNR (dB)"); ax.set_ylabel("Intent error rate")
+        ax.set_ylim(0.065, 0.85); ax.set_yticks(yt); ax.set_yticklabels([f"{v:g}" for v in yt]); ax.minorticks_off()
+        legend(ax, MAIN_WOZ, loc="upper right")
+        save(fig, f"fig_woz_L{L}")
+
+
+def fig_woz15():
+    """E15: intent error rate relative to per-sentence reception, -15..30 dB. Memory fusion
+    is the better of its two current inputs at each SNR (MemF-K and MemF, Sec. VI-B)."""
+    rows = read("e15_snr.csv")
+    p = pooled(rows, ["scheme", "L", "snr_db"])
+    name = {"RCA-Q": "RCA", "RCA-K": "RCA-FQ", "MemF-Q": "MemF-Q", "DF-Q": "DF-Q", "HMM-K": "HMM", "DF-K": "DF"}
+    for L in ["1", "8"]:
+        fig, (ax,) = canvas(1)
+        snrs = sorted({float(s) for (k, LL, s) in p if LL == L})
+        ps = {s: p[("RCA-Q0", L, f"{s}")] for s in snrs}
+        for k in MAIN_WOZ15:
+            if k == "MemF":
+                y = [min(p[("MemF", L, f"{s}")], p[("MemF-K", L, f"{s}")]) / ps[s] for s in snrs]
+            else:
+                src = [a for a, b in name.items() if b == k][0]
+                y = [p[(src, L, f"{s}")] / ps[s] for s in snrs]
+            curve(ax, k, snrs, y, me=(MAIN_WOZ15.index(k) % 2, 2))
+        ax.set_xlabel("Average SNR (dB)"); ax.set_ylabel("Error rate relative to per-sentence")
+        ax.set_xlim(-15.8, 30.8); ax.set_xticks(range(-15, 31, 5)); ax.set_ylim(0.4, 1.16)
+        ax.set_yticks([0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+        legend(ax, MAIN_WOZ15, loc="upper right", ncol=2, columnspacing=1.0)
+        save(fig, f"fig_woz_L{L}")
+
+
+def fig_doppler14():
+    p = read14("e14_doppler.csv", ["scheme", "fdT"])
+    rows = [r for r in read("e15x_doppler.csv") if r["scheme"] in ("MemF-Q", "DF-Q")]   # same draws as E14
+    p.update(pooled(rows, ["scheme", "fdT"]))
+    fig, (ax,) = canvas(1)
+    keys = ["RCA", "RCA-FQ", "MemF-Q", "DF-Q", "HMM", "DF", "MemF"]
+    for k in keys:
+        if k == "PS": continue
+        pts = sorted((float(f), v / p[("PS", f)]) for (kk, f), v in p.items() if kk == k and float(f) >= 0)
+        iid = [v / p[("PS", f)] for (kk, f), v in p.items() if kk == k and float(f) < 0]
+        x, y = zip(*pts); curve(ax, k, x, y)
+        ax.plot([1.6], iid, color=STYLE[k][0], marker=STYLE[k][1], ls="none", mfc="white")
+    ax.set_xscale("symlog", linthresh=0.01, linscale=0.4)
+    ax.set_xlim(-0.001, 2.2); ax.set_ylim(0.4, 1.04)
+    ax.set_xticks([0, 0.01, 0.1, 1, 1.6]); ax.set_xticklabels(["0", "0.01", "0.1", "1", "Indep."])
+    ax.set_xlabel("Normalized Doppler $\\nu = f_D T_{\\mathrm{slot}}$")
+    ax.set_ylabel("Error rate relative to per-sentence")
+    legend(ax, keys, loc="upper center", ncol=2)
+    save(fig, "fig_doppler")
+
+
 FIGS = {"theory": fig_theory,
         "woz": lambda: fig_snr("e2_woz_snr.csv", MAIN_WOZ, "fig_woz", "Intent error rate",
                                {"1": (0.07, 0.85), "8": (0.07, 0.85)}, xr={"1": (-15, 25), "8": (-15, 25)},
@@ -255,9 +327,9 @@ FIGS = {"theory": fig_theory,
         "ted": lambda: fig_snr_ratio("e3_ted_snr.csv", MAIN_TED, "ML", "fig_ted",
                                      "Error rate relative to per-sentence ML",
                                      {"1": (-10, 20), "8": (-12.5, 0)}, {"1": (0.5, 1.04), "8": (0.5, 1.04)}),
-        "doppler": fig_doppler, "window": fig_window, "attention": fig_attention, "gain": fig_gain}
+        "doppler": fig_doppler14, "woz14": fig_woz14, "woz15": fig_woz15, "window": fig_window, "attention": fig_attention, "gain": fig_gain}
 
-PAPER = ["theory", "woz", "ted", "doppler", "attention"]   # figures of the manuscript
+PAPER = ["theory", "woz15", "ted", "doppler"]   # figures of the manuscript (Figs. 2-6)
 # "window" (context window, E5) and "gain" (G_L) are quoted in the text only; run them by name
 
 if __name__ == "__main__":

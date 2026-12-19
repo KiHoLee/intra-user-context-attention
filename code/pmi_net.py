@@ -172,3 +172,22 @@ def past_tokens(kind, r, a, v, lam, pool_s=None, obs_tid=None, pool_tid=None, re
                     None if obs_tid is None else obs_tid.reshape(-1), pool_tid).reshape(shp)
         return m / lam.sqrt(), torch.full_like(r, REL_HI)
     return obs_features(r, a, v, lam)
+
+
+@torch.no_grad()
+def coded_tokens(kind, r, a, v, words_pool, us_pool, lam, bs=2048):
+    """Past tokens over the coded index link (E16). The likelihood of every pool entry is
+    the codeword likelihood (constant-modulus symbols, so the averaged-variance form is exact
+    up to a common term); kind 'kb': soft decision = posterior mean of the entries' PCA
+    coordinates with reliability log(1 + a^2 / v) / 5 per real dimension; kind 'dfo':
+    the decided entry, flagged as fully reliable."""
+    shp = r.shape
+    v = v.expand(shp)
+    r2, a2, v2 = r.reshape(-1, shp[-1]), a.reshape(-1, shp[-1]), v.reshape(-1, shp[-1])
+    out = []
+    for i in range(0, r2.shape[0], bs):
+        ll = (a2[i:i+bs] * r2[i:i+bs] / v2[i:i+bs]) @ words_pool.T
+        out.append(torch.softmax(ll, -1) @ us_pool if kind == "kb" else us_pool[ll.argmax(-1)])
+    m = torch.cat(out).reshape(*shp[:-1], us_pool.shape[-1]) / lam.sqrt()
+    rel = torch.log1p(a * a / v) / 5.0 if kind == "kb" else torch.full_like(m, REL_HI)
+    return m, rel

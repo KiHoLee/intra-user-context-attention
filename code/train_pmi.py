@@ -25,7 +25,8 @@ draws is kept.
 import os, sys, time, json, copy, numpy as np, torch, torch.nn.functional as F
 sys.path.insert(0, os.path.dirname(__file__))
 from common import *
-from pmi_net import CtxPrior, obs_features, past_tokens, kb_residual_var, REL_HI
+from pmi_net import CtxPrior, obs_features, past_tokens, kb_residual_var, REL_HI, coded_tokens
+LINK = os.environ.get("CTX_LINK", "")            # "coded": index sent with a binary linear code (E16)
 
 variant, W, steps, seed = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 tag = sys.argv[5] if len(sys.argv) > 5 else f"ted_pmi_{variant}_s{seed}"
@@ -47,6 +48,8 @@ def load(split):
 
 tr = load("train"); va = load("val")
 lam = basis.lam
+link = CodedLink(dev) if LINK == "coded" else None
+assert link is None or variant in ("kb", "kbn", "dfo"), "coded link: variants kb, kbn, dfo"
 NOREL = ("norel", "zf", "kbn")                  # variants whose past tokens carry no reliability
 TOK = {"kbn": "kb"}.get(variant, variant)        # kbn: proposed tokens without the reliability vector
 AUX = 1 if TOK == "kbx" else 0                   # combined token: LMMSE estimate beside the reliability
@@ -81,7 +84,10 @@ def batch(D, gen):
         for h, L in enumerate(CFG["taps"]):
             sl = slice(h * M // 2, (h + 1) * M // 2)
             H = gen_channel(M // 2, W + 1, L, fdT[sl], gen)[:, :W].flip(1)   # lag 1 = slot W-1
-            r, a, v = transmit(s[sl], basis, H, snr[sl], gp[sl], gen)
+            if link is None:
+                r, a, v = transmit(s[sl], basis, H, snr[sl], gp[sl], gen)
+            else:                                # codeword of each window sentence's index
+                r, a, v = transmit(link.words(D["tid"][w.clamp_min(0)][sl]), link, H, snr[sl], gp[sl], gen)
             rr.append(r); aa.append(a); vv.append(v)
         r, a, v = torch.cat(rr), torch.cat(aa), torch.cat(vv)
         v = v.expand(r.shape)
@@ -100,7 +106,10 @@ def batch(D, gen):
             else:
                 extra = torch.randint(0, D["U"], (P_KB - len(need),), generator=gen, device=dev)
                 pool = torch.unique(torch.cat([need, extra]))
-            shat, rel = past_tokens(TOK, r, a, v, lam, D["us"][pool])
+            if link is None:
+                shat, rel = past_tokens(TOK, r, a, v, lam, D["us"][pool])
+            else:
+                shat, rel = coded_tokens("dfo" if TOK == "dfo" else "kb", r, a, v, link.words(pool), D["us"][pool], lam)
         else:
             shat, rel = past_tokens(variant, r, a, v, lam)
     neg = torch.randint(0, D["n"], (NEG,), generator=gen, device=dev)

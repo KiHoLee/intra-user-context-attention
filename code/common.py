@@ -156,7 +156,7 @@ def transmit(s, basis, H, snr_db, Gp_db, gen):
     Hs = H[..., n_idx]                                            # [B,T,N]
     snr = 10 ** (torch.as_tensor(snr_db, dtype=torch.float32, device=dev) / 10)
     if snr.dim() == 0: snr = snr.expand(B)
-    sig2 = (1.0 / snr).view(B, 1, 1)
+    sig2 = (1.0 / snr).view(B, 1, 1) if snr.dim() == 1 else (1.0 / snr).view(B, T, 1)   # per-slot SNR [B,T]
     gp = 10 ** (torch.as_tensor(Gp_db, dtype=torch.float32, device=dev) / 10)
     if gp.dim() == 0: gp = gp.expand(B)
     sigp2 = sig2 / gp.view(B, 1, 1)                               # pilot-observation noise
@@ -222,3 +222,27 @@ def retrieval_correct(e_hat, cand, cand_txt_id, true_txt_id, bs=4096):
         j = (q @ cand.T).argmax(-1)
         out.append(cand_txt_id[j] == true_txt_id[i:i + bs])
     return torch.cat(out)
+
+
+# ---------------- coded index link (E16, review round 2) ----------------
+K_BITS = 18                   # 2^18 indices cover every unique sentence of each TED split
+
+
+class CodedLink:
+    """Digital link for sentence detection: the transmitter sends the knowledge-base
+    index of its sentence with a binary linear code of length d = 384 (random K_BITS x d
+    generator matrix, fixed seed), BPSK on every real dimension, so that each slot carries
+    N_SYM unit-power QPSK symbols on the same subcarriers, with the same energy and pilots
+    as the semantic link. It exposes the two fields transmit() reads (beta, q)."""
+    def __init__(self, dev=DEVICE, seed=16):
+        g = torch.Generator().manual_seed(seed)
+        self.G = torch.randint(0, 2, (K_BITS, CFG["d"]), generator=g).to(dev, torch.float32)
+        self.pw = (2 ** torch.arange(K_BITS)).to(dev)
+        self.beta = 1.0 / math.sqrt(2.0)
+        self.q = torch.ones(N_SYM, device=dev)
+
+    def words(self, idx):
+        """index tensor [...] -> codewords in {+1, -1}, [..., d]"""
+        bits = ((idx.reshape(-1, 1).long() // self.pw) % 2).float()
+        c = torch.remainder(bits @ self.G, 2.0)
+        return (1.0 - 2.0 * c).reshape(*idx.shape, -1)

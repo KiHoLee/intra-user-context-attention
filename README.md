@@ -37,42 +37,67 @@ under the tag given as the last argument (`woz_int_<variant>R_s<seed>`,
 
 | Scheme | MultiWOZ (intent) | TED (sentence detection) |
 |---|---|---|
-| Proposed RCA | `SELECT=err train_intent.py kbr 8 15000 <seed> <tag>` | `train_pmi.py kb 16 15000 <seed> <tag>` |
-| RCA-NR (no reliability vector) | `kbrn` | `kbn` |
-| RCA-L (LMMSE tokens with reliability) | `rca` | `rca` |
-| RCA-NN (null token masked) | `kbrnull` | - |
-| RCA-MIX (20% unrelated pasts in training) | `kbrmix` | - |
-| Memory fusion (LMMSE estimates) | `lmn` | `norel` |
-| MemF-ZF (equalized observations) | `zf` | `zf` |
-| Decision feedback (trained on its own decisions) | `dfo` | `dfo` |
-| Genie network (true past; DF-C feeds it decisions) | `clean` | `clean` |
-| Per-sentence | `ps` | closed form (ML detection) |
+| MemF-Q, DF-Q (memory fusion and decision feedback tokens with the current-turn query) | `lmnq`, `dfoq` | - |
+| Proposed RCA (intents: current-turn query) | `SELECT=err VAL_N=64 train_intent.py kbrq 8 15000 <seed> <tag>` | `train_pmi.py kb 16 15000 <seed> <tag>` |
+| RCA-FQ (fixed query, soft decision of the current turn in the current input) | `kbrk` | - |
+| RCA-NR (no reliability vector in the tokens) | `kbrqn` | `kbn` |
+| RCA-L (LMMSE tokens with reliability) | `rcaq` | `rca` |
+| RCA-NN (null token masked) | `kbrqnull` | - |
+| RCA-MIX (20% unrelated pasts in training) | `kbrqmix` | - |
+| Memory fusion (LMMSE estimates) | `lmnk` | `norel` |
+| MemF-ZF (equalized observations) | `zfk` | `zf` |
+| Decision feedback (trained on its own decisions) | `dfok` | `dfo` |
+| Genie network (true past) / DF-C (decisions fed to a network trained on true pasts) | `dfck` | `clean` |
+| Per-sentence (the RCA intent network with an empty past) | `kbrq0` | closed form (ML detection) |
 | Open-world RCA for the open knowledge base check | - | `kbr` |
 
-The likelihood exponent of the HMM filter (1.0) and the scale of the linear context
+On MultiWOZ every learned scheme receives the LMMSE estimate, the reliability and the
+knowledge-base soft decision of the current turn: RCA and its `kbrq*` variants through the
+current input (LMMSE estimate and reliability) and the attention query (soft-decision token),
+the fixed-query schemes (`*k`) through a three-block current input. The HMM filter uses the
+posterior of the per-sentence network `kbrq0`. `code/run_q.sh`, `code/run_q2.sh` and `code/run_e15_train.sh` train
+these networks (five seeds each); `exp15_dialogue.py` and `exp15_extra.py` evaluate them.
+The older MultiWOZ variants (`kbr`, `kbrn`, `lmn`, `dfo`, `ps`, ...) belong to the first
+submission and to the diagnostic run `exp12_query.py`; the paper reports `exp14_dialogue.py`.
+
+The likelihood exponent of the HMM filter (1.0; `exp15_dialogue.py` part `v` chooses it per SNR on validation draws, `e15_hmmbeta.csv`) and the scale of the linear context
 term (0.5) are chosen on the validation splits by `exp10_checks.py hmm_beta` and
 `lin_beta` with `choose_beta.py`, and passed to the experiments as `BETA_HMM` and
 `BETA_LIN`.
 
 ## Experiments, figures and data
 
+The dialogue statistics (`e15_stats.py`, `e17_stats.py`) need only the dialogue ids and intent labels of the 7,372 test turns, shipped as `data/woz_test_dialogues.npz` (`sid`, `lab`), so every interval in the text reruns on a CPU without the corpus or the encoder: `python code/e17_stats.py a i s`.
+
 | Result | Script | Data |
 |---|---|---|
 | Fig. 1 system diagram | (TikZ) | - |
 | Fig. 2 pairwise error probability | `exp1_theory.py` | `e1_pep.csv`, `e1_const.csv`, `e1_const_int.csv` |
-| Figs. 3 and 4 intent error vs SNR (MultiWOZ, L = 1 and 8) | `exp2_snr.py woz` | `e2_woz_snr.csv` |
-| Figs. 5 and 6 error ratio vs SNR (TED, L = 1 and 8) | `exp2_snr.py ted` (or parts `a` to `d`, then `merge`) | `e3_ted_snr.csv` |
-| Fig. 7 normalized Doppler | `exp4_doppler.py` | `e4_doppler.csv` |
-| Fig. 8 attention vs past-sentence SNR | `exp6_attention.py` | `e6_attn_rel.csv`, `e6_attn_null.csv` (null-token weight) |
-| Context window (text) | `exp5_window.py` | `e5_window.csv` |
+| Figs. 3 and 4 intent error vs SNR (MultiWOZ, L = 1 and 8), paired dialogue bootstrap | `exp15_dialogue.py` part `a`, `e15_stats.py a` | `e15_snr.csv`, `e15_turns_a.npz`, `e15_boot_a.csv` |
+| Fig. 5 error ratio vs SNR (TED, L = 1; L = 8 in `fig/fig_ted_L8.pdf`, quoted in the text) | `exp2_snr.py ted` (or parts `a` to `d`, then `merge`) | `e3_ted_snr.csv` |
+| Fig. 6 normalized Doppler (MultiWOZ) | `exp14_dialogue.py` part `g`, MemF-Q and DF-Q by `exp15_extra.py` part `g` | `e14_doppler.csv`, `e15x_doppler.csv` (fdT = -1: independent slots) |
+| Proposition 2 on talks: error over a fixed gain x/rho at average SNR rho, and the predicted Rayleigh error | `exp15_talks.py`, `e15_talks_area.py` | `e15_talks_gain.csv`, `e15_talks_area.csv` |
+| Talks under Doppler (text) | `exp4_doppler.py` | `e4_doppler.csv` |
+| Attention vs past-sentence SNR on talks (text) | `exp6_attention.py` | `e6_attn_rel.csv`, `e6_attn_null.csv` |
+| Dialogue attention by intent and null weight, all seeds (text) | `exp15_dialogue.py` part `e` | `e15_attn.csv`, `e15_null.csv` |
+| Context window on talks (text) | `exp5_window.py` | `e5_window.csv` |
 | High-SNR gain G_L (text of Sec. IV) | `exp1b_gain.py` | `e1_gain.csv` |
 | Decisions changed by the context vs the SNR of the current sentence | `exp9_override.py`, numbers by `e9_numbers.py` | `e9_override.csv` |
-| Pilot gain and shuffled streams | `exp7_robust.py` | `e7_pilot.csv`, `e7_shuffle.csv` |
-| Table IV ablation | `exp8_ablation.py`, `make_tables.py` | `e8_ablation.csv` |
+| Pilot gain and shuffled streams (talks) | `exp7_robust.py` | `e7_pilot.csv`, `e7_shuffle.csv` |
+| Table III ablation, dialogue columns | `exp14_dialogue.py` part `f`; MemF-Q and DF-Q rows from `exp15_dialogue.py` part `a` | `e14_ablation.csv`, `e15_snr.csv` |
+| Table III ablation, talk columns | `exp8_ablation.py`, `make_tables.py` | `e8_ablation.csv` |
+| Dialogues: switching and repeated intents, no fading, with bootstrap | `exp15_dialogue.py` parts `a`, `i`, `e15_stats.py a i` | `e15_snr.csv`, `e15_awgn.csv`, `e15_boot_*.csv` |
+| Dialogues with unequal slot SNRs (per-turn offset N(0, 8^2) dB, networks retrained with `CTX_SUF=S`) | `run_e15_train.sh`, `exp15_dialogue.py` part `s`, `e15_stats.py s` | `e15_shadow.csv`, `e15_turns_s.npz`, `e15_boot_s.csv` |
+| Dialogues: shuffled streams, pilot gain, context window | `exp14_dialogue.py` parts `c`, `d`, `h`; MemF-Q and DF-Q by `exp15_extra.py` parts `c`, `d`, `h` | `e14_shuffle.csv`, `e14_pilot.csv`, `e14_window.csv`, `e15x_*.csv` |
+| Outage of an ideally coded sentence index (text) | `exp13_outage.py` | printed, from `e3_ted_snr.csv` |
+| Coded sentence index on talks (random binary linear code, 18 information bits, length 384, BPSK per real dimension; ML and context decoding over the knowledge base; L = 0, 1, 8; text of Sec. VI-E) | `run_e16.sh` (trains `ted_pmi_{kb,kbn,dfo}cR` with `CTX_LINK=coded`), `exp16_coded.py`, `e16_stats.py` | `e16_coded.csv`, `e16_turns.npz`, `e16_stats.csv` |
+| Early fusion EF on dialogues (current turn as one more encoder token, fixed query, no current term; text of Sec. VI-B and Table II) and hierarchical seed-by-dialogue bootstrap of every dialogue interval in the text | `run_e17.sh` (trains `woz_int_kbrefR`), `exp17_early.py`, `e17_stats.py` | `e17_snr.csv`, `e17_awgn.csv`, `e17_turns_{a,i}.npz`, `e17_hboot_{a,i,s}.csv` |
 | Channel without fading, context margin, open knowledge base, scale choice | `exp10_checks.py awgn`, `margin`, `openkb`, `lin_beta`, `hmm_beta` | `e10_*.csv` |
-| Paired-bootstrap intervals and intent switch split | `exp11_stats.py` | `e11_boot.csv`, `e11_switch.csv` |
+| Superseded runs, not quoted in the paper (first submission, E11, diagnostic query variants E12, E14 error-vs-SNR re-evaluated by E15) | `exp2_snr.py`, `exp11_stats.py`, `exp12_query.py`, `exp14_dialogue.py` part `a` | `data/superseded/` |
 | Corpus statistics | `exp0_stats.py` | `e0_lagcorr.csv`, `e0_corpus.csv` |
-| SNR gains and pooled errors | `summarize.py`, `rev_numbers.py` | `summary_snr.csv`, `summary_points.csv` |
+| SNR gains at a target error and pooled errors (dialogues from `e15_snr.csv`, RCA = `RCA-Q`, per-sentence = `RCA-Q0`; RCA saves 4.40 and 2.61 dB at error 0.3) | `summarize.py` | `summary_snr.csv`, `summary_points.csv` |
+
+In the `e14_*.csv` files the scheme column uses the names of the evaluation code: `RCA-Q` = Proposed RCA, `RCA-K` = RCA-FQ, `RCA-QN` = RCA-NR, `RCA-QL` = RCA-L, `RCA-QNN` = RCA-NN, `RCA-QMIX` = RCA-MIX, `MemF-K` = memory fusion (fixed query, wider current input), `MemF` = memory fusion with the narrow current input, `MemF-Q` and `DF-Q` = the current-query memories, `MemF-ZF-K` = MemF-ZF, `DF-K` = decision feedback, `DF-C-K` = DF-C, `HMM-K` = HMM filter, `RCA-Q0` = per-sentence reception (`PS` is the older per-sentence network, not plotted).
 
 `python code/plot_all.py` regenerates the figures of the paper in `fig/` from `data/`
 without any simulation (`plot_all.py window gain` draws the two context-window graphs

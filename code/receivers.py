@@ -64,7 +64,9 @@ def _ckpt(name):
 def load_intent(name):
     ck = _ckpt(name)
     net = CtxIntent(use_rel=ck["use_rel"], Wmax=ck["Wn"], cur_rel=ck.get("cur_rel", ck["use_rel"]),
-                    aux=ck.get("aux", 0), use_null=ck.get("use_null", True)).to(DEVICE)
+                    aux=ck.get("aux", 0), use_null=ck.get("use_null", True),
+                    cur_query=ck.get("cur_query", False), cur_kb=ck.get("cur_kb", False),
+                    early=ck.get("early", False)).to(DEVICE)
     net.load_state_dict(ck["state"]); net.eval()
     return net, ck
 
@@ -116,7 +118,14 @@ class IntentEval(_Base):
     # open-world knowledge base: the proposed receiver and the genie use the
     # Gaussian-mixture soft decision (kbr); every other mapping is shared
     NET = dict(NET_OF, RCA=("kbr", "kbr"), **{"RCA-NR": ("kbrn", "kbr"), "MemF": ("lmn", "lmmse"),
-                                               "RCA-NN": ("kbrnull", "kbr"), "RCA-MIX": ("kbrmix", "kbr")})
+                                               "RCA-NN": ("kbrnull", "kbr"), "RCA-MIX": ("kbrmix", "kbr"),
+                                               "RCA-Q": ("kbrq", "kbr"), "RCA-QN": ("kbrqn", "kbr"),
+                                               "RCA-Q0": ("kbrq0", "kbr"), "RCA-K": ("kbrk", "kbr"),
+                                               "MemF-K": ("lmnk", "lmmse"), "DF-K": ("dfok", "df"),
+                                               "RCA-QNN": ("kbrqnull", "kbr"), "RCA-QMIX": ("kbrqmix", "kbr"),
+                                               "RCA-QL": ("rcaq", "lmmse"), "MemF-ZF-K": ("zfk", "zf"),
+                                               "DF-C-K": ("dfck", "df"), "MemF-Q": ("lmnq", "lmmse"), "DF-Q": ("dfoq", "df"),
+                                               "EF": ("kbref", "kbr")})
     if SUF == "":
         NET = dict(NET_OF, RCA=("kbr", "kbr"), Genie=("kbr", "genie"), **{"RCA-NR": ("kbrn", "kbr")})
     KEYS = ("ps", "kbr", "lmn", "zf", "dfo", "clean", "kbrn", "rca", "kbrnull", "kbrmix")
@@ -146,16 +155,20 @@ class IntentEval(_Base):
         self.nets = {k: load_intent(f"woz_int_{k}{SUF}_s{seed}") for k in keys}
 
     @torch.no_grad()
-    def run(self, key, cur, past, W):
+    def run(self, key, cur, past, W, curkb=None):
         """cur = (shat, rel) of the current sentence, past = per-sentence tokens"""
         net, ck = self.nets[key]
         tb = self.tb
         Wn = min(max(W, 1), ck["Wn"])
         sw, valid = tb.windowed(past[0], Wn); rw, _ = tb.windowed(past[1], Wn)
-        if W == 0:
+        if W == 0 or ck.get("W", 1) == 0:          # networks trained without a past
             valid = valid.clone(); valid[:, 1:] = False
+        # RCA-Q: the current sentence's knowledge-base token forms the query; *-K: the
+        # current path reads it. curkb = per-sentence kbr tokens (shat, rel)
+        cq = ck.get("cur_query", False) or ck.get("cur_kb", False) or ck.get("early", False)
         return torch.cat([net(cur[0][i:i+4096], cur[1][i:i+4096], sw[i:i+4096, 1:], rw[i:i+4096, 1:],
-                              valid[i:i+4096, 1:]) for i in range(0, tb.n, 4096)])
+                              valid[i:i+4096, 1:], cur_tok=(curkb[0][i:i+4096], curkb[1][i:i+4096]) if cq else None)
+                          for i in range(0, tb.n, 4096)])
 
     @torch.no_grad()
     def hmm(self, lpost):
@@ -184,11 +197,18 @@ class IntentEval(_Base):
         if "PS" in want or "HMM" in want:
             res["PS"] = self.run("ps", cur, cur, 0)
             if "HMM" in want: res["HMM"] = self.hmm(res["PS"])
+        if "HMM-K" in want:                      # HMM filter over the per-sentence network with the KB path
+            if "kbr" not in toks: toks["kbr"] = self.tokens("kbr", r, a, v)
+            q0 = res["RCA-Q0"] if "RCA-Q0" in res else self.run("kbrq0", cur, cur, 0, curkb=toks["kbr"])
+            res["HMM-K"] = self.hmm(q0)
         for k in want:
             if k in self.NET:
                 key, kind = self.NET[k]
                 if kind not in toks: toks[kind] = self.tokens(kind, r, a, v)
-                res[k] = self.run(key, cur, toks[kind], W)
+                ck = self.nets[key][1]
+                if (ck.get("cur_query", False) or ck.get("cur_kb", False) or ck.get("early", False)) and "kbr" not in toks:
+                    toks["kbr"] = self.tokens("kbr", r, a, v)
+                res[k] = self.run(key, cur, toks[kind], W, curkb=toks.get("kbr"))
         return {k: (x.argmax(-1) != self.lab).float() for k, x in res.items() if k in want}
 
 

@@ -12,7 +12,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
-SPEC = {"woz": ("e2_woz_snr.csv", "PS", {1: [0.4, 0.3, 0.2], 8: [0.4, 0.3, 0.2]}),
+# dialogues: E15 receivers (RCA = RCA-Q, per-sentence = RCA-Q0; scheme names of the evaluation code)
+SPEC = {"woz": ("e15_snr.csv", "RCA-Q0", {1: [0.4, 0.3, 0.2], 8: [0.4, 0.3, 0.2]}),
         "ted": ("e3_ted_snr.csv", "ML", {1: [0.3, 0.1, 0.03, 0.01, 0.003], 8: [0.3, 0.1, 0.03, 0.01]})}
 
 
@@ -20,10 +21,10 @@ def load(name):
     pooled, seeds = defaultdict(lambda: [0.0, 0.0]), defaultdict(list)
     with open(os.path.join(DATA, name)) as f:
         for r in csv.DictReader(f):
-            if r["metric"] != "err":
+            if r.get("metric", "err") != "err":         # e3 files carry err and cos rows, e15 err only
                 continue
             k = (r["scheme"], int(r["L"]), float(r["snr_db"]))
-            pooled[k][0] += float(r["value"]); pooled[k][1] += float(r["n"])
+            pooled[k][0] += float(r["value"] if "value" in r else r["errors"]); pooled[k][1] += float(r["n"])
             seeds[k].append(float(r["rate"]))
     # sample standard deviation over the training seeds (ddof = 1)
     return {k: v[0] / v[1] for k, v in pooled.items()}, {k: float(np.std(v, ddof=1)) if len(v) > 1 else 0.0
@@ -61,5 +62,5 @@ with open(os.path.join(DATA, "summary_snr.csv"), "w", newline="") as f:
 with open(os.path.join(DATA, "summary_points.csv"), "w", newline="") as f:
     w = csv.writer(f); w.writerow(["corpus", "L", "snr_db", "scheme", "err", "ratio_to_ps", "seed_std"]); w.writerows(prows)
 for r in srows:
-    if r[2] in ("RCA", "DF", "MemF", "HMM", "LinCtx", "Genie"):
+    if r[2] in ("RCA", "DF", "MemF", "HMM", "LinCtx", "Genie", "RCA-Q", "RCA-K", "MemF-Q", "DF-Q"):
         print(*r)

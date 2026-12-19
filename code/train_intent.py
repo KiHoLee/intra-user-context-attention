@@ -31,15 +31,30 @@ from intent_net import CtxIntent
 from pmi_net import obs_features, past_tokens, kb_residual_var, REL_HI
 
 variant, W, steps, seed = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
-if variant == "ps": W = 0
+if variant in ("ps", "kbrq0"): W = 0          # kbrq0: current-token query, no past (control)
 # revision variants: lmn   LMMSE tokens without reliability, current branch unchanged
 #                    dfo   decision feedback trained on its own decided past (hard KB decisions)
 #                    kbrnull proposed tokens, attention without the null token
 #                    kbrmix  proposed tokens, a fraction MIX of training pasts from other streams
 NOREL = ("norel", "zf", "kbrn", "lmn")           # variants whose past tokens carry no reliability
-TOK = {"kbrn": "kbr", "kbrnull": "kbr", "kbrmix": "kbr"}.get(variant, variant)
-USE_NULL = variant != "kbrnull"
-MIX = float(os.environ.get("MIX", 0.2)) if variant == "kbrmix" else 0.0
+#                    kbrq    RCA-Q: proposed tokens, query built from the current sentence's token
+#                    kbrqn   RCA-Q without reliability (current and past tokens)
+#                    kbrk/lmnk/dfok  RCA/MemF/DF whose current path also reads the current
+#                    sentence's knowledge-base soft decision (controls for RCA-Q)
+NOREL = NOREL + ("kbrqn", "lmnk", "zfk")
+#                    kbrqnull/kbrqmix/rcaq  RCA-Q ablations (no null, mixed pasts, LMMSE tokens)
+#                    zfk/dfck  MemF-ZF and DF-C with the current knowledge-base path
+#                    lmnq/dfoq  MemF-Q and DF-Q: memory fusion and decision feedback with the
+#                               current-turn query of RCA (their cited forms attend from the current input)
+NOREL = NOREL + ("lmnq",)
+CURQ = variant in ("kbrq", "kbrqn", "kbrq0", "kbrqnull", "kbrqmix", "rcaq", "lmnq", "dfoq")
+#                    kbref  EF: early fusion, the current turn as one more encoder token read by
+#                           the fixed query, past tokens as in RCA (control for the additive split)
+EARLY = variant in ("kbref",)
+CURK = variant in ("kbrk", "lmnk", "dfok", "zfk", "dfck") or EARLY
+TOK = {"kbrn": "kbr", "kbrnull": "kbr", "kbrmix": "kbr", "kbrq": "kbr", "kbrqn": "kbr", "kbrq0": "kbr", "kbrk": "kbr", "lmnk": "lmn", "dfok": "dfo", "kbrqnull": "kbr", "kbrqmix": "kbr", "rcaq": "rca", "zfk": "zf", "dfck": "clean", "lmnq": "lmn", "dfoq": "dfo", "kbref": "kbr"}.get(variant, variant)
+USE_NULL = variant not in ("kbrnull", "kbrqnull")
+MIX = float(os.environ.get("MIX", 0.2)) if variant in ("kbrmix", "kbrqmix") else 0.0
 tag = sys.argv[5] if len(sys.argv) > 5 else f"woz_int_{variant}_s{seed}"
 dev = DEVICE
 seed_all(seed)
@@ -60,14 +75,15 @@ tr = load("train"); va = load("val")
 lam = basis.lam
 POOL_S = tr["s"][tr["first"]]                    # knowledge base: unique training turns
 POOL_TID = torch.arange(len(POOL_S), device=dev)
-RES_VAR = kb_residual_var(POOL_S) if TOK in ("kbr", "kbrx") else None   # open-world residual
+RES_VAR = kb_residual_var(POOL_S) if (TOK in ("kbr", "kbrx") or CURQ or CURK) else None   # open-world residual
 AUX = 1 if TOK in ("kbx", "kbrx") else 0
 Wn = max(W, 1)
 net = CtxIntent(use_rel=(variant not in NOREL), Wmax=Wn,
-                cur_rel=(variant != "norel"), aux=AUX, use_null=USE_NULL).to(dev)
+                cur_rel=(variant != "norel"), aux=AUX, use_null=USE_NULL, cur_query=CURQ, cur_kb=CURK and not EARLY, early=EARLY).to(dev)
 opt = torch.optim.AdamW(net.parameters(), lr=3e-4, weight_decay=1e-2)
 sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=3e-4, total_steps=steps, pct_start=0.05)
 M = 512
+SHADOW = float(os.environ.get("SHADOW_DB", 0))      # per-slot shadowing std (dB), 0 = off
 
 def batch(D, gen):
     idx = torch.randint(0, D["n"], (M,), generator=gen, device=dev)
@@ -80,6 +96,8 @@ def batch(D, gen):
         valid[:, 1:] &= torch.arange(1, Wn + 1, device=dev).view(1, -1) <= wl.view(-1, 1)
     s = D["s"][w.clamp_min(0)]
     snr = torch.rand(M, generator=gen, device=dev) * 45 - 15
+    if SHADOW > 0:                               # per-slot SNR offsets (large-scale variation), [M, Wn+1]
+        snr = snr.view(M, 1) + torch.randn(M, Wn + 1, generator=gen, device=dev) * SHADOW
     gp = torch.rand(M, generator=gen, device=dev) * 12
     fdT = torch.rand(M, generator=gen, device=dev)
     rr, aa, vv = [], [], []
@@ -95,7 +113,12 @@ def batch(D, gen):
     if TOK in ("kb", "kbg", "kbr", "kbrx", "zf", "dfo"):
         otid = D["tid"][w[:, 1:].clamp_min(0)] if D is tr else None
         ps, pr = past_tokens(TOK, r[:, 1:], a[:, 1:], v[:, 1:], lam, POOL_S, otid, POOL_TID, RES_VAR)
-    if variant == "clean":
+    qt = None
+    if CURQ or CURK:                             # the current turn's own token (own text excluded in training)
+        otid0 = D["tid"][w[:, :1].clamp_min(0)] if D is tr else None
+        qs, qr = past_tokens("kbr", r[:, :1], a[:, :1], v[:, :1], lam, POOL_S, otid0, POOL_TID, RES_VAR)
+        qt = (qs[:, 0], qr[:, 0])
+    if variant in ("clean", "dfck"):
         ps, pr = s[:, 1:] / lam.sqrt(), torch.full_like(pr, REL_HI)
     vp = valid[:, 1:]
     if MIX > 0 and D is tr:                      # unrelated pasts: windows of other samples (training only)
@@ -104,15 +127,15 @@ def batch(D, gen):
             src = sel[torch.randperm(len(sel), generator=gen, device=dev)]
             ps, pr, vp = ps.clone(), pr.clone(), vp.clone()
             ps[sel], pr[sel], vp[sel] = ps[src], pr[src], vp[src]
-    return D["lab"][idx], cs, cr, ps, pr, vp
+    return D["lab"][idx], cs, cr, ps, pr, vp, qt
 
 def loss_of(b):
-    y, cs, cr, ps, pr, valid = b
-    return F.cross_entropy(net(cs, cr, ps, pr, valid), y)
+    y, cs, cr, ps, pr, valid, qt = b
+    return F.cross_entropy(net(cs, cr, ps, pr, valid, cur_tok=qt), y)
 
 def err_of(b):
-    y, cs, cr, ps, pr, valid = b
-    return (net(cs, cr, ps, pr, valid).argmax(-1) != y).float().mean()
+    y, cs, cr, ps, pr, valid, qt = b
+    return (net(cs, cr, ps, pr, valid, cur_tok=qt).argmax(-1) != y).float().mean()
 
 # checkpoint rule: SELECT=loss (validation cross-entropy, the original rule) or
 # SELECT=err (validation error rate); VAL_N validation batches of M samples
@@ -142,7 +165,7 @@ os.makedirs(CKPT, exist_ok=True)
 torch.save({"state": best[1], "best_it": best[2], "best_val": best[0], "variant": variant, "W": W,
             "Wn": Wn, "seed": seed, "steps": steps, "use_rel": variant not in NOREL,
             "cur_rel": variant != "norel", "aux": AUX, "select": SELECT, "val_n": VAL_N,
-            "use_null": USE_NULL, "mix": MIX,
+            "use_null": USE_NULL, "mix": MIX, "cur_query": CURQ, "cur_kb": CURK and not EARLY, "early": EARLY, "shadow_db": SHADOW,
             "params": sum(p.numel() for p in net.parameters())}, os.path.join(CKPT, tag + ".pt"))
 with open(os.path.join(CKPT, tag + "_log.json"), "w") as f:
     json.dump(log, f)

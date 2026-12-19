@@ -38,15 +38,24 @@ class TestBed:
         self.win = torch.tensor(make_windows(sid, CFG["Wmax"]), device=dev)
         self.n = len(emb)
 
-    def channel(self, L, snr_db, fdT=CFG["fdT"], Gp_db=CFG["Gp_db"], seed=1):
+    def channel(self, L, snr_db, fdT=CFG["fdT"], Gp_db=CFG["Gp_db"], seed=1, gain=None, shadow_db=0.0):
+        """gain: flat channel of fixed power |H|^2 = gain with a random phase per slot (L ignored),
+        the conditional channel of a flat Rayleigh slot whose power gain is gain (E14/E15 checks);
+        shadow_db: per-slot SNR offset ~ N(0, shadow_db^2) dB around snr_db (large-scale variation)"""
         gen = torch.Generator(device=self.dev); gen.manual_seed(seed)
-        if L == 0:                       # no fading (AWGN): unit gain with a random phase per slot
+        if L == 0 or gain is not None:   # no fading (AWGN) or fixed gain: random phase per slot
             ph = torch.rand(self.nS, self.T, 1, generator=gen, device=self.dev) * 2 * math.pi
-            H = torch.polar(torch.ones(self.nS, self.T, CFG["K"], device=self.dev), ph.expand(-1, -1, CFG["K"]))
+            amp = 1.0 if gain is None else math.sqrt(gain)
+            H = torch.polar(torch.full((self.nS, self.T, CFG["K"]), amp, device=self.dev), ph.expand(-1, -1, CFG["K"]))
         else:
             H = gen_channel(self.nS, self.T, L, fdT, gen)
         Hs = H[self.sid_t, self.pos].unsqueeze(1)
+        if shadow_db > 0:
+            off = torch.randn(self.nS, self.T, generator=gen, device=self.dev) * shadow_db
+            snr_db = snr_db + off[self.sid_t, self.pos]             # per-sentence SNR [n]
         r, a, v = transmit(self.s.unsqueeze(1), self.basis, Hs, snr_db, Gp_db, gen)
+        if shadow_db > 0:
+            snr_db = float(snr_db.mean())                          # nominal value for the exact likelihood
         # noise and channel-estimation error variance of this draw, for the exact likelihood
         sig2 = 10 ** (-snr_db / 10); sigp2 = sig2 / 10 ** (Gp_db / 10)
         self.noise = (sig2, sigp2 / (1 + sigp2))
