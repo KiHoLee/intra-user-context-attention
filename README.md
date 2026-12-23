@@ -1,13 +1,14 @@
 # Intra-user context attention over fading channels
 
-Code, result data and figures for a semantic receiver that interprets each received
+Code and result data for a semantic receiver that interprets each received
 sentence in the context of the same user's earlier received sentences, each of which
 arrived over its own fading channel. The attention of the receiver spans one user's
 sentences across time instead of the users of one time slot.
 
 The repository holds what reproduces the reported results: the simulation, training
-and plotting scripts (`code/`), the raw result files behind every figure and table
-(`data/`), and the figure PDFs (`fig/`).
+and plotting scripts (`code/`) and the raw result files behind every figure and table
+(`data/`). The figures themselves are not included; the plotting script writes them
+into `fig/` when run.
 
 ## Requirements
 
@@ -71,10 +72,10 @@ The dialogue statistics (`e15_stats.py`, `e17_stats.py`) need only the dialogue 
 
 | Result | Script | Data |
 |---|---|---|
-| Fig. 1 system diagram | (TikZ) | - |
+| Fig. 1 system diagram (not included) | - | - |
 | Fig. 2 pairwise error probability | `exp1_theory.py` | `e1_pep.csv`, `e1_const.csv`, `e1_const_int.csv` |
 | Figs. 3 and 4 intent error vs SNR (MultiWOZ, L = 1 and 8), paired dialogue bootstrap | `exp15_dialogue.py` part `a`, `e15_stats.py a` | `e15_snr.csv`, `e15_turns_a.npz`, `e15_boot_a.csv` |
-| Fig. 5 error ratio vs SNR (TED, L = 1; L = 8 in `fig/fig_ted_L8.pdf`, quoted in the text) | `exp2_snr.py ted` (or parts `a` to `d`, then `merge`) | `e3_ted_snr.csv` |
+| Fig. 5 error ratio vs SNR (TED, L = 1; L = 8 written to `fig/fig_ted_L8.pdf` by `plot_all.py ted`, quoted in the text) | `exp2_snr.py ted` (or parts `a` to `d`, then `merge`) | `e3_ted_snr.csv` |
 | Fig. 6 normalized Doppler (MultiWOZ) | `exp14_dialogue.py` part `g`, MemF-Q and DF-Q by `exp15_extra.py` part `g` | `e14_doppler.csv`, `e15x_doppler.csv` (fdT = -1: independent slots) |
 | Proposition 2 on talks: error over a fixed gain x/rho at average SNR rho, and the predicted Rayleigh error | `exp15_talks.py`, `e15_talks_area.py` | `e15_talks_gain.csv`, `e15_talks_area.csv` |
 | Talks under Doppler (text) | `exp4_doppler.py` | `e4_doppler.csv` |
@@ -99,9 +100,10 @@ The dialogue statistics (`e15_stats.py`, `e17_stats.py`) need only the dialogue 
 
 In the `e14_*.csv` files the scheme column uses the names of the evaluation code: `RCA-Q` = Proposed RCA, `RCA-K` = RCA-FQ, `RCA-QN` = RCA-NR, `RCA-QL` = RCA-L, `RCA-QNN` = RCA-NN, `RCA-QMIX` = RCA-MIX, `MemF-K` = memory fusion (fixed query, wider current input), `MemF` = memory fusion with the narrow current input, `MemF-Q` and `DF-Q` = the current-query memories, `MemF-ZF-K` = MemF-ZF, `DF-K` = decision feedback, `DF-C-K` = DF-C, `HMM-K` = HMM filter, `RCA-Q0` = per-sentence reception (`PS` is the older per-sentence network, not plotted).
 
-`python code/plot_all.py` regenerates the figures of the paper in `fig/` from `data/`
+`python code/plot_all.py` writes the figures of the paper into `fig/` from `data/`
 without any simulation (`plot_all.py window gain` draws the two context-window graphs
-and the gain curve, whose values the paper quotes in the text). An error rate at an
+and the gain curve, whose values the paper quotes in the text). The script creates the
+folder; the figures are not included in the repository. An error rate at an
 operating point is the sum of the `errors` (or `value`) column divided by the sum of
 `n` over seeds and draws.
 
